@@ -21,8 +21,8 @@ class BolhaMensagem(QFrame):
         self.setProperty("estilo", bolha.estilo)  # o tema escolhe a cor por este valor
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 10, 14, 10)
-        layout.setSpacing(4)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(6)
 
         self._autor = QLabel(bolha.autor)
         self._autor.setObjectName("autor")
@@ -59,8 +59,8 @@ class AreaConversa(QScrollArea):
 
         conteudo = QWidget()
         self._layout = QVBoxLayout(conteudo)
-        self._layout.setContentsMargins(16, 12, 16, 12)
-        self._layout.setSpacing(10)
+        self._layout.setContentsMargins(20, 14, 20, 14)
+        self._layout.setSpacing(12)
         self._layout.addStretch(1)  # empurra as bolhas para o topo
         self.setWidget(conteudo)
         self._linhas: List[QWidget] = []
@@ -112,7 +112,7 @@ class CaixaDeEntrada(QPlainTextEdit):
     def __init__(self, parent: QWidget = None) -> None:
         super().__init__(parent)
         self.setPlaceholderText("Escreva aqui (Enter envia, Shift+Enter quebra a linha)")
-        self.setMaximumHeight(110)
+        self.setMaximumHeight(124)
 
     def keyPressEvent(self, evento) -> None:
         if evento.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (

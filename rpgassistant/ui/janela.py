@@ -91,15 +91,16 @@ class JanelaPrincipal(QMainWindow):
         divisor.setChildrenCollapsible(False)
         divisor.setStretchFactor(0, 0)
         divisor.setStretchFactor(1, 1)
-        divisor.setSizes([290, 830])
+        divisor.setSizes([280, 840])
         self.setCentralWidget(divisor)
 
     def _montar_lateral(self) -> QWidget:
         """Parte esquerda: o botão de novo chat e a lista de conversas."""
         lateral = QWidget()
-        lateral.setMinimumWidth(230)
+        lateral.setMinimumWidth(245)
         layout = QVBoxLayout(lateral)
-        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
 
         secao = QLabel("CONVERSAS")
         secao.setObjectName("secao")
@@ -120,10 +121,11 @@ class JanelaPrincipal(QMainWindow):
         """Parte direita: cabeçalho, painel da sessão, área de mensagens e caixa de entrada."""
         conversa = QWidget()
         layout = QVBoxLayout(conversa)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(8)
+        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setSpacing(10)
 
         cabecalho = QHBoxLayout()
+        cabecalho.setSpacing(10)
         self.titulo = QLabel("")
         self.titulo.setObjectName("titulo")
         self.selo = QLabel("")
@@ -135,7 +137,8 @@ class JanelaPrincipal(QMainWindow):
         self.painel = QFrame()
         self.painel.setObjectName("painel")
         painel_layout = QVBoxLayout(self.painel)
-        painel_layout.setContentsMargins(12, 8, 12, 8)
+        painel_layout.setContentsMargins(14, 10, 14, 10)
+        painel_layout.setSpacing(8)
         self.lbl_sessao = QLabel("")
         self.lbl_sessao.setWordWrap(True)
         self.btn_config = QPushButton("⚙️  Configurar")
@@ -144,6 +147,7 @@ class JanelaPrincipal(QMainWindow):
         self.controles_jogador = QWidget()
         controles = QHBoxLayout(self.controles_jogador)
         controles.setContentsMargins(0, 0, 0, 0)
+        controles.setSpacing(8)
         self.combo_perfil = QComboBox()
         self.combo_perfil.addItems(ARQUETIPOS_DISPONIVEIS)
         self.combo_perfil.currentTextChanged.connect(lambda _texto: self._ao_trocar_perfil())
@@ -164,6 +168,7 @@ class JanelaPrincipal(QMainWindow):
         self.area = AreaConversa()
 
         entrada = QHBoxLayout()
+        entrada.setSpacing(10)
         self.entrada = CaixaDeEntrada()
         self.entrada.enviar.connect(self._enviar_do_teclado)
         self.btn_enviar = QPushButton("Enviar")

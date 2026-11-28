@@ -1,27 +1,13 @@
-"""
-Apresentação (sem Qt)
----------------------
-Decide COMO cada mensagem aparece na tela: autor, estilo da bolha e rodapé (fontes, métricas, estado
-de combate). Fica separado dos widgets para poder ser testado sem abrir janela.
-"""
+"""Formatação de mensagens, títulos, selos e resumos para a interface."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Dict, List, Optional
 
-from rpgassistant.core.models import (
-    PAPEL_SISTEMA, PAPEL_USUARIO, TIPO_AJUDA, TIPO_AVISO, TIPO_FEEDBACK, Chat, MensagemChat,
-)
+from rpgassistant.core.models import Chat, MensagemChat
 from rpgassistant.core.modos import MODO_ASSISTENTE, MODO_JOGADOR, MODO_MESTRE
-
-EMOJI_MODO = {MODO_ASSISTENTE: "🧙", MODO_MESTRE: "🗺️", MODO_JOGADOR: "⚔️"}
-ROTULO_MODO = {
-    MODO_ASSISTENTE: "Assistente",
-    MODO_MESTRE: "Mestre (a IA narra)",
-    MODO_JOGADOR: "Jogador (a IA joga)",
-}
 
 ESTILO_USUARIO = "usuario"
 ESTILO_ASSISTENTE = "assistente"
@@ -34,96 +20,110 @@ ESTILO_ERRO = "erro"
 
 @dataclass(frozen=True)
 class Bolha:
-    """O que a tela precisa para desenhar uma mensagem."""
-
     estilo: str
     autor: str
     texto: str
     rodape: str = ""
 
 
-def autor_da_ia(modo: Optional[str], nome_jogador: Optional[str] = None) -> str:
+def autor_da_ia(modo: Optional[str], nome_personagem: Optional[str] = None) -> str:
     if modo == MODO_MESTRE:
-        return "🗺️ Mestre"
+        return "Mestre"
     if modo == MODO_JOGADOR:
-        return f"⚔️ {nome_jogador}" if nome_jogador else "⚔️ Jogador IA"
-    if modo == MODO_ASSISTENTE:
-        return "🧙 Assistente"
-    return "🎲 RPG AI Assistant"
-
-
-def autor_do_usuario(modo: Optional[str]) -> str:
-    return "Você (Mestre)" if modo == MODO_JOGADOR else "Você"
-
-
-def selo_do_modo(modo: Optional[str]) -> str:
-    """Texto do selo no cabeçalho do chat."""
-    if modo is None:
-        return "Escolha o modo"
-    return f"{EMOJI_MODO[modo]} {ROTULO_MODO[modo]}"
+        return nome_personagem.strip() if nome_personagem and nome_personagem.strip() else "Jogador IA"
+    return "Assistente"
 
 
 def titulo_do_chat(chat: Chat) -> str:
-    """Texto do chat na lista lateral: emoji do modo e título."""
-    return f"{EMOJI_MODO.get(chat.modo, '💬')}  {chat.titulo}"
+    prefixos = {
+        None: "·",
+        MODO_ASSISTENTE: "A",
+        MODO_MESTRE: "M",
+        MODO_JOGADOR: "J",
+    }
+    prefixo = prefixos.get(chat.modo, "·")
+    return f"[{prefixo}]  {chat.titulo}"
 
 
-def markdown_para_exibir(texto: str) -> str:
-    """
-    O modelo separa linhas com um único \\n, que o Markdown junta numa linha só. Aqui cada quebra simples
-    vira uma quebra de verdade, preservando o formato da resposta (parágrafos e listas continuam iguais).
-    """
-    return re.sub(r"(?<!\n)\n(?!\n)", "  \n", texto)
+def selo_do_modo(modo: Optional[str]) -> str:
+    rotulos = {
+        MODO_ASSISTENTE: "Assistente",
+        MODO_MESTRE: "Mestre",
+        MODO_JOGADOR: "Jogador",
+    }
+    return rotulos.get(modo, "Escolha o modo")
 
 
-def _rodape(extras: dict) -> str:
-    partes = []
+def resumo_sessao(chat: Chat, configurar: bool) -> List[str]:
+    if chat.modo is None:
+        return []
+    if chat.modo == MODO_ASSISTENTE:
+        return ["Consulta baseada nos livros indexados."]
+    estado: Dict = chat.estado or {}
+    if chat.modo == MODO_MESTRE:
+        linhas: List[str] = []
+        if configurar:
+            linhas.append("Falta configurar o cenário e a ficha inicial da aventura.")
+        if estado.get("cenario"):
+            linhas.append(f"Cenário: {estado['cenario']}")
+        if estado.get("personagem"):
+            linhas.append(f"Personagem: {estado['personagem']}")
+        if estado.get("estado_combate"):
+            linhas.append(f"Combate: {estado['estado_combate']}")
+        return linhas
+    if chat.modo == MODO_JOGADOR:
+        if configurar:
+            return ["Falta definir o personagem e o perfil de jogador da IA."]
+        linhas = []
+        if estado.get("ficha"):
+            linhas.append(f"Ficha: {estado['ficha']}")
+        if estado.get("arquetipo"):
+            linhas.append(f"Perfil: {estado['arquetipo']}")
+        return linhas
+    return []
+
+
+def _montar_rodape(extras: Dict) -> str:
+    partes: List[str] = []
     if extras.get("estado"):
-        partes.append(f"⚔️ Estado do combate: {extras['estado']}")
+        partes.append(f"Estado do combate: {extras['estado']}")
     if extras.get("fontes"):
-        partes.append(f"📚 {extras['fontes']}")
+        partes.append(f"Fontes: {extras['fontes']}")
     if extras.get("metricas"):
         partes.append(str(extras["metricas"]))
     return "\n".join(partes)
 
 
-def descrever_mensagem(msg: MensagemChat, modo: Optional[str], nome_jogador: Optional[str] = None) -> Bolha:
-    """Estilo, autor e rodapé de uma mensagem salva."""
-    if msg.tipo == TIPO_FEEDBACK:
-        return Bolha(ESTILO_FEEDBACK, "📝 Mentor", msg.conteudo)
-    if msg.papel == PAPEL_USUARIO:
-        return Bolha(ESTILO_USUARIO, autor_do_usuario(modo), msg.conteudo)
-    if msg.papel == PAPEL_SISTEMA:
-        return Bolha(ESTILO_AJUDA if msg.tipo == TIPO_AJUDA else ESTILO_AVISO, "", msg.conteudo)
-    # papel do assistente
-    autor = autor_da_ia(modo, nome_jogador)
-    if msg.extras.get("recusada"):
-        return Bolha(ESTILO_RECUSA, autor, msg.conteudo, str(msg.extras.get("metricas", "")))
-    if msg.tipo == TIPO_AJUDA:
-        return Bolha(ESTILO_AJUDA, "", msg.conteudo)
-    if msg.tipo == TIPO_AVISO:
-        return Bolha(ESTILO_AVISO, autor, msg.conteudo)
-    return Bolha(ESTILO_ASSISTENTE, autor, msg.conteudo, _rodape(msg.extras))
+def descrever_mensagem(mensagem: MensagemChat, modo: Optional[str], nome_personagem: Optional[str] = None) -> Bolha:
+    extras = mensagem.extras or {}
+    if mensagem.papel == "user":
+        autor = "Você (Mestre)" if modo == MODO_JOGADOR else "Você"
+        return Bolha(ESTILO_USUARIO, autor, mensagem.conteudo)
+
+    if mensagem.tipo == "ajuda":
+        return Bolha(ESTILO_AJUDA, "", mensagem.conteudo)
+
+    if mensagem.tipo == "feedback":
+        return Bolha(ESTILO_FEEDBACK, "Mentor", mensagem.conteudo)
+
+    if mensagem.tipo == "aviso":
+        if extras.get("recusada"):
+            return Bolha(ESTILO_RECUSA, "", mensagem.conteudo, str(extras.get("metricas", "")))
+        if mensagem.papel == "sistema":
+            return Bolha(ESTILO_AJUDA, "", mensagem.conteudo)
+        autor = "RPG AI Assistant" if modo is None else autor_da_ia(modo, nome_personagem)
+        return Bolha(ESTILO_AVISO, autor, mensagem.conteudo)
+
+    autor = autor_da_ia(modo, nome_personagem)
+    return Bolha(ESTILO_ASSISTENTE, autor, mensagem.conteudo, _montar_rodape(extras))
 
 
-def bolha_de_erro(texto: str) -> Bolha:
-    return Bolha(ESTILO_ERRO, "", f"⚠️ {texto}")
+def markdown_para_exibir(texto: str) -> str:
+    if not texto:
+        return texto
+    # Preserva quebras de linha simples no Markdown sem afetar quebras duplas entre parágrafos.
+    return re.sub(r"(?<!\n)\n(?!\n)", "  \n", texto)
 
 
-def resumo_sessao(chat: Chat, configurar: bool) -> List[str]:
-    """Linhas do painel de sessão, abaixo do cabeçalho do chat."""
-    estado = chat.estado
-    if chat.modo == MODO_ASSISTENTE:
-        return ["Respondo apenas com o que está nos livros indexados."]
-    if chat.modo == MODO_MESTRE:
-        if configurar:
-            return ["Falta configurar a aventura (cenário e ficha)."]
-        linhas = [f"🏰 {estado.get('cenario', '')}", f"🛡️ {estado.get('personagem', '')}"]
-        if estado.get("estado_combate"):
-            linhas.append(f"⚔️ {estado['estado_combate']}")
-        return linhas
-    if chat.modo == MODO_JOGADOR:
-        if configurar:
-            return ["Falta definir o personagem e o perfil do jogador."]
-        return [f"🛡️ {estado.get('ficha', '')}"]
-    return []
+def bolha_de_erro(mensagem: str) -> Bolha:
+    return Bolha(ESTILO_ERRO, "", f"Erro: {mensagem}")

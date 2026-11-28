@@ -1,9 +1,3 @@
-"""
-Teste de fumaça com o Qt de verdade (PySide6), em modo "offscreen" (sem abrir janela na tela).
-É ignorado se o PySide6 não estiver instalado. Os testes de lógica, que rodam sempre, estão em
-tests/test_ui_logica.py (com um Qt falso).
-"""
-
 import importlib.util
 import os
 import time
@@ -38,7 +32,6 @@ class JanelaQtTest(BaseTeste):
         self.addCleanup(self.janela.deleteLater)
 
     def esperar(self, condicao, limite: float = 20.0) -> bool:
-        """Deixa o Qt processar eventos (e as threads entregarem sinais) até a condição ficar verdadeira."""
         fim = time.monotonic() + limite
         while time.monotonic() < fim:
             self.app.processEvents()
@@ -55,11 +48,13 @@ class JanelaQtTest(BaseTeste):
     def test_pergunta_e_resposta_em_thread(self):
         self.janela.entrada.setPlainText("Como funciona a condição Agarrado?")
         self.janela.btn_enviar.click()
-        self.assertTrue(self.esperar(lambda: not self.janela.ocupado and self.janela.area.quantidade >= 3),
-                        "a resposta não chegou a tempo")
+        self.assertTrue(
+            self.esperar(lambda: not self.janela.ocupado and self.janela.area.quantidade >= 3),
+            "a resposta não chegou a tempo",
+        )
         self.assertEqual(self.janela.entrada.toPlainText(), "")
         self.assertIn("Agarrado", self.janela.area.bolhas[-1]._texto.text())
-        self.assertEqual(self.janela.selo.text(), "🧙 Assistente")
+        self.assertEqual(self.janela.selo.text(), "Assistente")
 
     def test_varios_chats(self):
         self.janela.entrada.setPlainText("Como funciona a condição Agarrado?")

@@ -67,7 +67,7 @@ class AbrirTest(JanelaBase):
     def test_chat_novo_mostra_as_boas_vindas(self):
         j = self.janela
         self.assertEqual(j.lista.count(), 1)
-        self.assertEqual(j.lista.item(0).text(), "💬  Novo chat")
+        self.assertEqual(j.lista.item(0).text(), "[·]  Novo chat")
         self.assertEqual(j.area.quantidade, 1)
         self.assertIn("Como você quer usar", texto(self.bolhas()[0]))
         self.assertEqual(self.estilos(), ["aviso"])
@@ -102,9 +102,9 @@ class AssistenteTest(JanelaBase):
         self.assertEqual(j.entrada.toPlainText(), "")
         self.assertFalse(j.ocupado)
         self.assertEqual(j.btn_enviar.text(), "Enviar")
-        self.assertEqual(j.selo.text(), "🧙 Assistente")
+        self.assertEqual(j.selo.text(), "Assistente")
         self.assertEqual(j.titulo.text(), "Como funciona a condição Agarrado?")
-        self.assertEqual(j.lista.item(0).text(), "🧙  Como funciona a condição Agarrado?")
+        self.assertEqual(j.lista.item(0).text(), "[A]  Como funciona a condição Agarrado?")
         self.assertTrue(j.painel.isVisible())
         self.assertIn("livros", j.lbl_sessao.text())
 
@@ -182,7 +182,7 @@ class AssistenteTest(JanelaBase):
 
     def test_streaming_atualiza_a_bolha(self):
         j = self.janela
-        j._autor_stream, j._estilo_stream = "🧙 Assistente", "assistente"
+        j._autor_stream, j._estilo_stream = "Assistente", "assistente"
         j._ao_salvar([], True)
         bolha = j._bolha_stream
         self.assertEqual(texto(bolha), "…")
@@ -200,7 +200,7 @@ class AssistenteTest(JanelaBase):
         j = self.janela
         j._definir_ocupado(True)
         self.assertEqual((j.lista.isEnabled(), j.btn_novo.isEnabled(), j.painel.isEnabled()), (False, False, False))
-        self.assertEqual(j.btn_enviar.text(), "⏹  Parar")
+        self.assertIn("Parar", j.btn_enviar.text())
         j._enviar_texto("ignorada")
         j._novo_chat()
         self.assertEqual((len(self.bolhas()), self.ger.listar().__len__()), (1, 1))
@@ -212,15 +212,15 @@ class MestreTest(JanelaBase):
     def test_escolher_mestre_abre_a_configuracao_e_a_aventura(self):
         self.enviar("2")
         j = self.janela
-        self.assertEqual(j.selo.text(), "🗺️ Mestre (a IA narra)")
+        self.assertEqual(j.selo.text(), "Mestre")
         self.assertIn("corredor escuro", texto(self.bolhas()[-1]))
-        self.assertEqual(self.bolhas()[-1]._autor.text(), "🗺️ Mestre")
+        self.assertEqual(self.bolhas()[-1]._autor.text(), "Mestre")
         estado = self.ger.estado(self.ger.chat_atual.id)
         self.assertEqual(estado["cenario"], "Masmorra nas Ruínas de uma Tumba Antiga")
         self.assertTrue(j.painel.isVisible())
-        self.assertIn("🏰 Masmorra", j.lbl_sessao.text())
+        self.assertIn("Cenário: Masmorra", j.lbl_sessao.text())
         self.assertFalse(j.btn_config.isVisible())
-        self.assertEqual(j.lista.item(0).text(), "🗺️  Masmorra nas Ruínas de uma Tumba Antiga")
+        self.assertEqual(j.lista.item(0).text(), "[M]  Masmorra nas Ruínas de uma Tumba Antiga")
 
     def test_cancelar_a_configuracao_deixa_o_botao_configurar(self):
         widgets().QDialog.resultado = 0
@@ -249,21 +249,21 @@ class MestreTest(JanelaBase):
         ultima = self.bolhas()[-1]
         self.assertNotIn("[ESTADO", texto(ultima))
         self.assertIn("Estado do combate: Jogador PV 11/15", ultima._rodape.text())
-        self.assertIn("⚔️ Jogador PV 11/15", self.janela.lbl_sessao.text())
+        self.assertIn("Combate: Jogador PV 11/15", self.janela.lbl_sessao.text())
 
 
 class JogadorTest(JanelaBase):
     def test_configurar_trocar_perfil_e_jogar(self):
         self.enviar("3")
         j = self.janela
-        self.assertEqual(j.selo.text(), "⚔️ Jogador (a IA joga)")
+        self.assertEqual(j.selo.text(), "Jogador")
         self.assertTrue(j.controles_jogador.isVisible())
         self.assertEqual(j.combo_perfil.currentText(), "Iniciante")
         self.assertIn("Lia", texto(self.bolhas()[-1]))
 
         self.enviar("Vocês entram numa taverna barulhenta.")
         resposta_ia = self.bolhas()[-1]
-        self.assertEqual(resposta_ia._autor.text(), "⚔️ Lia")
+        self.assertEqual(resposta_ia._autor.text(), "Lia")
         self.assertIn("[Ação]", texto(resposta_ia))
         self.assertEqual(self.bolhas()[-2]._autor.text(), "Você (Mestre)")
 
@@ -299,7 +299,7 @@ class JogadorTest(JanelaBase):
         self.enviar("Cena 2")
         j.btn_feedback.clicked.emit()
         self.assertEqual(self.estilos()[-1], "feedback")
-        self.assertEqual(self.bolhas()[-1]._autor.text(), "📝 Mentor")
+        self.assertEqual(self.bolhas()[-1]._autor.text(), "Mentor")
         self.assertIn("Pontos Fortes", texto(self.bolhas()[-1]))
 
     def test_dialogo_cancelado(self):
@@ -315,7 +315,7 @@ class VariosChatsTest(JanelaBase):
         j = self.janela
         j._novo_chat()
         self.assertEqual(j.lista.count(), 2)
-        self.assertEqual(j.lista.item(0).text(), "💬  Novo chat")
+        self.assertEqual(j.lista.item(0).text(), "[·]  Novo chat")
         self.assertEqual(len(self.bolhas()), 1)
 
         j.lista.setCurrentRow(1)  # volta ao primeiro chat
@@ -339,7 +339,7 @@ class VariosChatsTest(JanelaBase):
         j = self.janela
         widgets().QInputDialog.retorno = ("Minha campanha", True)
         next(a for a in qt_falso.QShortcut.registrados if a.sequencia == "F2").activated.emit()
-        self.assertEqual((j.titulo.text(), j.lista.item(0).text()), ("Minha campanha", "💬  Minha campanha"))
+        self.assertEqual((j.titulo.text(), j.lista.item(0).text()), ("Minha campanha", "[·]  Minha campanha"))
         widgets().QInputDialog.retorno = ("   ", True)
         j._renomear()
         self.assertEqual(j.titulo.text(), "Minha campanha")
@@ -355,7 +355,7 @@ class VariosChatsTest(JanelaBase):
         widgets().QMenu.escolher = "Excluir"
         j.lista.customContextMenuRequested.emit(1)  # botão direito no 2º item
         self.assertEqual(j.lista.count(), 1)
-        self.assertEqual(j.lista.item(0).text(), "💬  Novo chat")
+        self.assertEqual(j.lista.item(0).text(), "[·]  Novo chat")
 
     def test_excluir_pede_confirmacao(self):
         self.enviar("Como funciona a condição Agarrado?")
@@ -368,7 +368,7 @@ class VariosChatsTest(JanelaBase):
         self.enviar("Como funciona a condição Agarrado?")
         self.janela._excluir()
         self.assertEqual(self.janela.lista.count(), 1)
-        self.assertEqual(self.janela.lista.item(0).text(), "💬  Novo chat")
+        self.assertEqual(self.janela.lista.item(0).text(), "[·]  Novo chat")
         self.assertEqual(len(self.bolhas()), 1)
 
     def test_renomear_com_menu_de_contexto(self):
@@ -404,8 +404,8 @@ class ReabrirTest(BaseTeste):
         self.addCleanup(ger2.fechar)
         nova = JanelaPrincipal(ControladorDeChat(ger2), iniciar_ollama=False)
         self.assertEqual(nova.lista.count(), 2)
-        self.assertEqual(nova.selo.text(), "🗺️ Mestre (a IA narra)")           # abre no chat usado por último
-        self.assertIn("⚔️ Jogador PV 11/15", nova.lbl_sessao.text())             # estado de combate preservado
+        self.assertEqual(nova.selo.text(), "Mestre")                              # abre no chat usado por último
+        self.assertIn("Combate: Jogador PV 11/15", nova.lbl_sessao.text())        # estado de combate preservado
         self.assertIn("goblin ataca", texto(nova.area.bolhas[-1]))
         nova.lista.setCurrentRow(1)
         self.assertEqual(nova.titulo.text(), "Como funciona a condição Agarrado?")

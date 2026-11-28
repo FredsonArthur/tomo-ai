@@ -1,11 +1,4 @@
-"""
-Escolha do modo na primeira mensagem
-------------------------------------
-Todo chat novo começa sem modo: a primeira mensagem do usuário diz se ele quer o Assistente, o Mestre
-ou o Jogador. Aceita o número da opção (1, 2 ou 3), o nome do modo, um comando (/mestre) ou um pedido
-em linguagem natural ("seja meu mestre"). Uma pergunta clara, como "Como funciona agarrar?", escolhe o
-Assistente automaticamente. Se não der para saber, o app repete as opções.
-"""
+"""Seleção inicial de modo a partir da mensagem do usuário."""
 
 from __future__ import annotations
 
@@ -13,68 +6,87 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
-from rpgassistant.core.modos import (
-    MODO_ASSISTENTE, MODO_JOGADOR, MODO_MESTRE, detectar_pedido_de_modo, normalizar,
+from rpgassistant.core import modos
+from rpgassistant.core.modos import MODO_ASSISTENTE, MODO_JOGADOR, MODO_MESTRE
+
+MSG_BOAS_VINDAS = (
+    "Como você quer usar o **RPG AI Assistant**?\n\n"
+    "1. **Assistente** — tira dúvidas de regras e lore com base nos livros.\n"
+    "2. **Mestre** — conduz uma aventura solo, cenas e combates.\n"
+    "3. **Jogador** — interpreta um personagem na sua mesa ou aventura."
 )
 
-MSG_BOAS_VINDAS = """Como você quer usar o assistente? Escolha digitando o número ou o nome:
-
-1. **Assistente**: tiro dúvidas de regras e lore e crio NPCs, encontros e itens, sempre com base nos livros que tenho.
-2. **Mestre**: eu conduzo uma aventura e você joga.
-3. **Jogador**: você é o Mestre e eu interpreto um personagem.
-
-Também vale fazer uma pergunta de regras direto (ela abre o modo Assistente) ou escrever, por exemplo, "quero que você seja meu mestre"."""
-
-MSG_REPETIR = """Não entendi qual modo você quer. Digite **1** (Assistente), **2** (Mestre) ou **3** (Jogador), ou faça uma pergunta de regras para abrir o modo Assistente."""
-
-_OPCOES = {"1": MODO_ASSISTENTE, "assistente": MODO_ASSISTENTE,
-           "2": MODO_MESTRE, "mestre": MODO_MESTRE,
-           "3": MODO_JOGADOR, "jogador": MODO_JOGADOR}
-_RE_OPCAO = re.compile(r"^(?:(?:quero|escolho|opcao|modo)\s+)?(?:(?:o|a|um|uma)\s+)?(assistente|mestre|jogador|1|2|3)$")
-
-_COMECOS_DE_PERGUNTA = (
-    "como", "o que", "oque", "qual", "quais", "quando", "onde", "quem", "por que", "porque", "quanto",
-    "quantos", "quantas", "posso", "pode", "podem", "existe", "existem", "ha ", "explique", "explica",
-    "me explique", "descreva", "liste", "defina", "diga", "me diga", "crie", "cria", "gere", "monte",
-    "sugira", "ajude", "me ajude", "resuma", "compare", "quero saber", "gostaria de saber", "preciso saber",
+MSG_REPETIR = (
+    "Não entendi. Escolha uma das três opções para começar:\n"
+    "1. **Assistente** · 2. **Mestre** · 3. **Jogador** (ou use `/assistente`, `/mestre`, `/jogador` ou `/ajuda`)."
 )
 
 
 @dataclass(frozen=True)
-class Escolha:
-    """Resultado da leitura da primeira mensagem."""
-
-    modo: Optional[str]      # None quando não ficou claro
-    pergunta: bool = False   # True: a mensagem é uma pergunta que o Assistente deve responder
-    ajuda: bool = False      # True: o usuário pediu /ajuda
+class EscolhaModo:
+    modo: Optional[str] = None
+    pergunta: bool = False
+    ajuda: bool = False
 
 
 def parece_pergunta(texto: str) -> bool:
-    """Heurística: tem interrogação ou começa como uma pergunta ou um pedido ("como", "explique", "crie"...)."""
-    if "?" in texto:
-        return len(texto.strip()) >= 2
-    normal = normalizar(texto).strip()
-    return any(normal == c.strip() or normal.startswith(c if c.endswith(" ") else c + " ")
-               for c in _COMECOS_DE_PERGUNTA)
+    limpo = (texto or "").strip()
+    if not limpo or limpo == "?":
+        return False
+    if "?" in limpo:
+        return True
+    norm = modos.normalizar(limpo)
+    return bool(re.search(r"\b(como|o que|qual|quais|quando|onde|por que|porque|explique|crie|posso|pode)\b", norm))
 
 
-def escolher_modo(texto: str) -> Escolha:
-    """Interpreta a primeira mensagem de um chat."""
-    normal = normalizar(texto).strip()
+def escolher_modo(texto: str) -> EscolhaModo:
+    limpo = (texto or "").strip()
+    norm = modos.normalizar(limpo)
 
-    if normal.startswith("/"):
-        comando = normal.split()[0]
-        modo = {"/assistente": MODO_ASSISTENTE, "/mestre": MODO_MESTRE, "/jogador": MODO_JOGADOR}.get(comando)
-        return Escolha(modo) if modo else Escolha(None, ajuda=True)
+    if norm.startswith("/"):
+        comando = norm.split()[0]
+        if comando == "/mestre":
+            return EscolhaModo(modo=MODO_MESTRE)
+        if comando == "/jogador":
+            return EscolhaModo(modo=MODO_JOGADOR)
+        if comando == "/assistente":
+            return EscolhaModo(modo=MODO_ASSISTENTE)
+        return EscolhaModo(ajuda=True)
 
-    opcao = _RE_OPCAO.match(re.sub(r"[^\w\s]", " ", normal).strip())
-    if opcao:
-        return Escolha(_OPCOES[opcao.group(1)])
+    mapa_direto = {
+        "1": MODO_ASSISTENTE,
+        "1)": MODO_ASSISTENTE,
+        "1.": MODO_ASSISTENTE,
+        "assistente": MODO_ASSISTENTE,
+        "modo assistente": MODO_ASSISTENTE,
+        "opcao 1": MODO_ASSISTENTE,
+        "escolho o assistente": MODO_ASSISTENTE,
+        "quero o assistente": MODO_ASSISTENTE,
+        "2": MODO_MESTRE,
+        "2)": MODO_MESTRE,
+        "2.": MODO_MESTRE,
+        "mestre": MODO_MESTRE,
+        "modo mestre": MODO_MESTRE,
+        "opcao 2": MODO_MESTRE,
+        "escolho o mestre": MODO_MESTRE,
+        "quero o mestre": MODO_MESTRE,
+        "3": MODO_JOGADOR,
+        "3)": MODO_JOGADOR,
+        "3.": MODO_JOGADOR,
+        "jogador": MODO_JOGADOR,
+        "modo jogador": MODO_JOGADOR,
+        "opcao 3": MODO_JOGADOR,
+        "escolho o jogador": MODO_JOGADOR,
+        "quero o jogador": MODO_JOGADOR,
+    }
+    if norm in mapa_direto:
+        return EscolhaModo(modo=mapa_direto[norm])
 
-    pedido = detectar_pedido_de_modo(texto)
-    if pedido:
-        return Escolha(pedido)
+    pedido = modos.detectar_pedido_de_modo(limpo)
+    if pedido is not None:
+        return EscolhaModo(modo=pedido)
 
-    if parece_pergunta(texto):
-        return Escolha(MODO_ASSISTENTE, pergunta=True)
-    return Escolha(None)
+    if parece_pergunta(limpo):
+        return EscolhaModo(modo=MODO_ASSISTENTE, pergunta=True)
+
+    return EscolhaModo(modo=None)

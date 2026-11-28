@@ -15,18 +15,21 @@ class DialogoMestre(QDialog):
     def __init__(self, parent: QWidget = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Nova aventura solo")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(540)
 
         self.cenario = QComboBox()
         self.cenario.addItems(mestre.CENARIOS)
         self.cenario_livre = QLineEdit()
-        self.cenario_livre.setPlaceholderText("Opcional: descreva o seu próprio cenário")
+        self.cenario_livre.setPlaceholderText("Opcional: escreva um cenário personalizado")
         self.ficha = QLineEdit(mestre.FICHA_PADRAO)
+        self.ficha.setPlaceholderText("Resumo do personagem, nível e equipamentos principais")
 
         formulario = QFormLayout(self)
+        formulario.setContentsMargins(20, 18, 20, 18)
         formulario.addRow("Cenário:", self.cenario)
-        formulario.addRow("Ou escreva um:", self.cenario_livre)
+        formulario.addRow("Cenário livre:", self.cenario_livre)
         formulario.addRow("Sua ficha:", self.ficha)
+
         botoes = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         botoes.accepted.connect(self.accept)
         botoes.rejected.connect(self.reject)
@@ -43,22 +46,26 @@ class DialogoJogador(QDialog):
     def __init__(self, parent: QWidget = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Novo personagem da IA")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(540)
 
         self.nome = QLineEdit("Lia")
+        self.nome.setPlaceholderText("Nome do personagem")
         self.ficha = QLineEdit(jogador.FICHA_PADRAO)
+        self.ficha.setPlaceholderText("Raça, classe, nível, atributos e traços")
         self.perfil = QComboBox()
         self.perfil.addItems(jogador.ARQUETIPOS_DISPONIVEIS)
         self.perfil_texto = QLineEdit()
-        self.perfil_texto.setPlaceholderText("Só para o perfil Personalizado (ex.: desconfiado e cauteloso)")
+        self.perfil_texto.setPlaceholderText("Apenas para o perfil Personalizado (ex.: cauteloso e observador)")
         self.perfil_texto.setEnabled(False)
         self.perfil.currentTextChanged.connect(lambda texto: self.perfil_texto.setEnabled(texto == "Personalizado"))
 
         formulario = QFormLayout(self)
+        formulario.setContentsMargins(20, 18, 20, 18)
         formulario.addRow("Nome:", self.nome)
         formulario.addRow("Ficha e personalidade:", self.ficha)
         formulario.addRow("Perfil de jogador:", self.perfil)
-        formulario.addRow("Descreva o perfil:", self.perfil_texto)
+        formulario.addRow("Descrição do perfil:", self.perfil_texto)
+
         botoes = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         botoes.accepted.connect(self.accept)
         botoes.rejected.connect(self.reject)
@@ -66,5 +73,9 @@ class DialogoJogador(QDialog):
 
     def valores(self) -> Tuple[str, str, str, str]:
         """(nome, ficha, perfil, texto do perfil personalizado)."""
-        return (self.nome.text().strip(), self.ficha.text().strip(), self.perfil.currentText(),
-                self.perfil_texto.text().strip())
+        return (
+            self.nome.text().strip(),
+            self.ficha.text().strip(),
+            self.perfil.currentText(),
+            self.perfil_texto.text().strip(),
+        )

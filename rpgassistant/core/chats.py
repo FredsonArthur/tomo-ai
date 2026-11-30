@@ -1,6 +1,6 @@
 """
-Gerenciador de chats
---------------------
+Gerenciador de chats (Tomo AI)
+------------------------------
 Parte do núcleo que cuida da lista de conversas: criar, abrir, renomear, excluir e restaurar
 o último chat ao reabrir o app. Tudo é salvo no banco a cada operação, então fechar o app a
 qualquer momento não perde nada. Não conhece a interface gráfica.
@@ -15,7 +15,13 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 from rpgassistant import config
 from rpgassistant.core.historico import Historico
 from rpgassistant.core.models import (
-    PAPEL_ASSISTENTE, PAPEL_USUARIO, TIPO_FALA, TITULO_PADRAO, Chat, MensagemChat, gerar_titulo,
+    PAPEL_ASSISTENTE,
+    PAPEL_USUARIO,
+    TIPO_FALA,
+    TITULO_PADRAO,
+    Chat,
+    MensagemChat,
+    gerar_titulo,
 )
 from rpgassistant.errors import ChatNaoEncontrado, ModoJaDefinidoError
 from rpgassistant.storage.database import Database
@@ -44,7 +50,8 @@ class GerenciadorDeChats:
     @classmethod
     def abrir(cls, caminho: Union[str, Path, None] = None) -> "GerenciadorDeChats":
         """Abre o banco de chats (por padrão, o definido na configuração) e devolve o gerenciador."""
-        return cls(RepositorioChats(Database(caminho if caminho is not None else config.settings.chats_db)))
+        alvo = caminho if caminho is not None else config.settings.chats_db
+        return cls(RepositorioChats(Database(alvo)))
 
     def fechar(self) -> None:
         self.repositorio.db.fechar()
@@ -121,12 +128,19 @@ class GerenciadorDeChats:
 
     def atualizar_estado(self, chat_id: int, **campos: Any) -> Dict[str, Any]:
         """Mescla `campos` no estado da sessão (cenário, ficha, estado de combate...) e salva."""
-        novo = {**self.repositorio.obter_chat(chat_id).estado, **campos}
+        estado_atual = self.repositorio.obter_chat(chat_id).estado
+        novo = {**estado_atual, **campos}
         return dict(self.repositorio.salvar_estado(chat_id, novo).estado)
 
     # ---------- mensagens ----------
-    def registrar(self, chat_id: int, papel: str, conteudo: str, tipo: str = TIPO_FALA,
-                  extras: Optional[Dict[str, Any]] = None) -> MensagemChat:
+    def registrar(
+        self,
+        chat_id: int,
+        papel: str,
+        conteudo: str,
+        tipo: str = TIPO_FALA,
+        extras: Optional[Dict[str, Any]] = None,
+    ) -> MensagemChat:
         return self.repositorio.adicionar_mensagem(chat_id, papel, conteudo, tipo, extras)
 
     def descartar(self, mensagem: MensagemChat) -> None:

@@ -1,20 +1,22 @@
 """
-Modos de uso
-------------
+Modos de uso (Tomo AI)
+----------------------
 Os três modos de um chat (Assistente, Mestre e Jogador) e a leitura de pedidos em linguagem natural,
 como "seja meu mestre" ou "quero ser o mestre", usada na primeira mensagem de cada chat.
 """
 
+from __future__ import annotations
+
 import re
 import unicodedata
-from typing import List, Optional
+from typing import Dict, List, Optional, Pattern, Tuple
 
 MODO_ASSISTENTE = "assistente"
 MODO_MESTRE = "mestre"
 MODO_JOGADOR = "jogador"
-MODOS = [MODO_ASSISTENTE, MODO_MESTRE, MODO_JOGADOR]
+MODOS: Tuple[str, ...] = (MODO_ASSISTENTE, MODO_MESTRE, MODO_JOGADOR)
 
-ROTULOS_MODO = {
+ROTULOS_MODO: Dict[str, str] = {
     MODO_ASSISTENTE: "🧙 Assistente",
     MODO_MESTRE: "🗺️ Mestre (a IA narra)",
     MODO_JOGADOR: "⚔️ Jogador (a IA joga)",
@@ -28,6 +30,10 @@ _ARTIGOS = r"(?:como\s+|de\s+|o\s+papel\s+de\s+|o\s+|a\s+|um\s+|uma\s+|meu\s+|mi
 _VERBOS_PAPEL = r"(?:seja|atue|aja|assuma|vire|fique|faca|jogue|conduza)"
 
 
+def _compilar(padroes: List[str]) -> Tuple[Pattern[str], ...]:
+    return tuple(re.compile(p) for p in padroes)
+
+
 def _pedido_ia_assumir(papel: str) -> List[str]:
     """Frases em que o usuário pede que a IA assuma o papel (Mestre ou Jogador)."""
     return [
@@ -38,29 +44,34 @@ def _pedido_ia_assumir(papel: str) -> List[str]:
     ]
 
 
-_PEDIDOS_MESTRE = _pedido_ia_assumir(_MESTRE)
+_PEDIDOS_MESTRE = _compilar(_pedido_ia_assumir(_MESTRE))
+
 # Pedidos mais vagos (ignorados se forem perguntas, ex.: "quero jogar uma partida, como funciona a iniciativa?")
-_PEDIDOS_MESTRE_VAGOS = [
+_PEDIDOS_MESTRE_VAGOS = _compilar([
     rf"\b(?:vamos|bora|quero|queria|podemos)\s+(?:jogar|comecar|iniciar|fazer)\b.{{0,40}}\b(?:aventura|campanha|sessao|partida)\b",
     rf"\b(?:inicie|comece|monte|conduza)\s+(?:uma?\s+)?(?:aventura|campanha|sessao)\b",
-]
+])
+
 # Frases em que o usuário diz que ele quer ser o Mestre/Jogador (também ignoradas se forem perguntas)
-_EU_JOGADOR = [rf"\b(?:quero|vou|vamos)\s+(?:ser|fazer\s+o\s+papel\s+de)\s+{_ARTIGOS}{_JOGADOR}\b"]
-_EU_MESTRE = [
+_EU_JOGADOR = _compilar([
+    rf"\b(?:quero|vou|vamos)\s+(?:ser|fazer\s+o\s+papel\s+de)\s+{_ARTIGOS}{_JOGADOR}\b",
+])
+_EU_MESTRE = _compilar([
     rf"\b(?:quero|vou|vamos)\s+(?:ser|mestrar|fazer\s+o\s+papel\s+de)\s+{_ARTIGOS}{_MESTRE}\b",
     r"\b(?:eu|vou|quero|queria|vamos)\s+mestrar\b",
     rf"\bquero\s+treinar\s+(?:como\s+)?{_MESTRE}\b",
-]
-_PEDIDOS_JOGADOR = _pedido_ia_assumir(_JOGADOR)
+])
+_PEDIDOS_JOGADOR = _compilar(_pedido_ia_assumir(_JOGADOR))
+
 
 def normalizar(texto: str) -> str:
     """Minúsculas e sem acentos, para comparar com os padrões."""
-    decomposto = unicodedata.normalize("NFD", texto.lower())
+    decomposto = unicodedata.normalize("NFD", (texto or "").lower())
     return "".join(c for c in decomposto if unicodedata.category(c) != "Mn")
 
 
-def _casa(padroes: List[str], texto: str) -> bool:
-    return any(re.search(p, texto) for p in padroes)
+def _casa(padroes: Tuple[Pattern[str], ...], texto: str) -> bool:
+    return any(p.search(texto) is not None for p in padroes)
 
 
 def detectar_pedido_de_modo(texto: str) -> Optional[str]:
@@ -69,15 +80,18 @@ def detectar_pedido_de_modo(texto: str) -> Optional[str]:
     pedidos contraditórios). Frases longas, que não parecem um pedido, são ignoradas, e perguntas não
     contam como declaração ("Quero ser mestre, por onde começar?" é uma dúvida, não um pedido).
     """
-    bruto = texto.strip()
-    if len(bruto) > LIMITE_TEXTO_PEDIDO:
+    bruto = (texto or "").strip()
+    if not bruto or len(bruto) > LIMITE_TEXTO_PEDIDO:
         return None
     normal = normalizar(bruto)
 
     eh_pergunta = "?" in bruto
     quer_mestre = _casa(_PEDIDOS_MESTRE, normal) or (
-        not eh_pergunta and (_casa(_PEDIDOS_MESTRE_VAGOS, normal) or _casa(_EU_JOGADOR, normal)))
-    quer_jogador = _casa(_PEDIDOS_JOGADOR, normal) or (not eh_pergunta and _casa(_EU_MESTRE, normal))
+        not eh_pergunta and (_casa(_PEDIDOS_MESTRE_VAGOS, normal) or _casa(_EU_JOGADOR, normal))
+    )
+    quer_jogador = _casa(_PEDIDOS_JOGADOR, normal) or (
+        not eh_pergunta and _casa(_EU_MESTRE, normal)
+    )
 
     if quer_mestre and not quer_jogador:
         return MODO_MESTRE

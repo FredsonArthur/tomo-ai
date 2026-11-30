@@ -1,10 +1,10 @@
 [project]
-name = "rpg-ai-assistant"
-version = "2.0.0"
-description = "Assistente de RPG de mesa (D&D 5e) que roda localmente, via Ollama."
+name = "tomo-ai"
+version = "2.1.0"
+description = "Agente local para RPG de mesa (D&D 5e) via Ollama com ferramentas, memória, confirmação humana e rastreabilidade."
 requires-python = ">=3.10"
 
 [tool.ruff]
 line-length = 120
 target-version = "py310"
-extend-exclude = ["data", "venv"]
+extend-exclude = ["data", "logs", "rascunhos", "venv"]

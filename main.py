@@ -1,11 +1,71 @@
 """
-RPG AI Assistant: ponto de entrada.
+Tomo AI: ponto de entrada da aplicação.
 
 Uso:  python main.py
 Se algo der errado na instalação:  python -m rpgassistant.diagnostico
 """
 
+from __future__ import annotations
+
+import inspect
 import sys
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+
+def _garantir_pastas_agente(diretorio_base: Path) -> None:
+    """Garante os diretórios usados pelo agente para logs de trajetória e rascunhos."""
+    (diretorio_base / "logs").mkdir(parents=True, exist_ok=True)
+    (diretorio_base / "rascunhos").mkdir(parents=True, exist_ok=True)
+
+
+def _construir_coordenador_agente(diretorio_base: Path) -> Any:
+    """Monta o CoordenadorAgente conectado aos serviços locais de RAG e Ollama."""
+    from rpgassistant.core.runtime import criar_coordenador_padrao
+    from rpgassistant.services.agent_llm import criar_provedor_ollama
+
+    def _buscador_rag(consulta: str, livro: Optional[str] = None) -> Dict[str, Any]:
+        from rpgassistant.services import rag
+
+        # Compatível com diferentes assinaturas internas do serviço RAG
+        for nome_fn in ("buscar_trechos", "buscar", "consultar"):
+            fn = getattr(rag, nome_fn, None)
+            if callable(fn):
+                resultado = fn(consulta)
+                if isinstance(resultado, dict):
+                    return resultado
+                return {"trechos": resultado, "fontes": [livro] if livro else []}
+        return {"trechos": [], "fontes": []}
+
+    def _gerar_ollama(prompt: str) -> str:
+        from rpgassistant.services import llm
+
+        for nome_fn in ("gerar_resposta", "gerar", "chamar_ollama"):
+            fn = getattr(llm, nome_fn, None)
+            if callable(fn):
+                saida = fn(prompt)
+                return saida if isinstance(saida, str) else str(saida)
+        return '{"resposta": "Serviço LLM indisponível no momento."}'
+
+    provedor = criar_provedor_ollama(_gerar_ollama)
+    return criar_coordenador_padrao(
+        buscador=_buscador_rag,
+        provedor_decisao=provedor,
+        diretorio_base=diretorio_base,
+    )
+
+
+def _criar_controlador(gerenciador: Any, coordenador: Any) -> Any:
+    """Instancia ControladorDeChat injetando o coordenador agêntico se suportado."""
+    from rpgassistant.core.controller import ControladorDeChat
+
+    params = inspect.signature(ControladorDeChat.__init__).parameters
+    if "coordenador" in params:
+        return ControladorDeChat(gerenciador, coordenador=coordenador)
+
+    controlador = ControladorDeChat(gerenciador)
+    setattr(controlador, "coordenador", coordenador)
+    return controlador
 
 
 def main() -> int:
@@ -23,16 +83,17 @@ def main() -> int:
         return 1
 
     config.settings.garantir_pastas()
+    diretorio_dados = Path(getattr(config.settings, "pasta_de_dados", Path("data")))
+    _garantir_pastas_agente(diretorio_dados)
 
     from PySide6.QtWidgets import QApplication, QMessageBox
 
     from rpgassistant.core.chats import GerenciadorDeChats
-    from rpgassistant.core.controller import ControladorDeChat
     from rpgassistant.errors import BancoDeDadosError
     from rpgassistant.ui.janela import JanelaPrincipal
 
     app = QApplication(sys.argv)
-    app.setApplicationName("RPG AI Assistant")
+    app.setApplicationName("Tomo AI")
 
     try:
         gerenciador = GerenciadorDeChats.abrir()
@@ -41,7 +102,10 @@ def main() -> int:
         QMessageBox.critical(None, "Banco de chats", str(e))
         return 1
 
-    janela = JanelaPrincipal(ControladorDeChat(gerenciador))
+    coordenador = _construir_coordenador_agente(diretorio_dados)
+    controlador = _criar_controlador(gerenciador, coordenador)
+
+    janela = JanelaPrincipal(controlador)
     janela.show()
     return app.exec()
 

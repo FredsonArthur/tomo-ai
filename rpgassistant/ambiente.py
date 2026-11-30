@@ -1,81 +1,124 @@
 """
-Verificação do ambiente
------------------------
-Confere, antes de abrir o app, a versão do Python e se as bibliotecas necessárias estão instaladas no
-Python que está executando o programa. Assim, um problema de instalação vira uma mensagem clara
-(com o comando para resolver), e não um erro solto no meio do uso.
+Verificação de ambiente do Tomo AI
+-----------------------------------
+Valida a versão do Python e a disponibilidade das bibliotecas necessárias antes de rodar
+a aplicação, a indexação ou os diagnósticos.
 """
 
 from __future__ import annotations
 
 import importlib.metadata
-import importlib.util
+import platform
 import sys
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Tuple
 
-VERSAO_MINIMA = (3, 10)
-VERSAO_RECOMENDADA = "3.12"
-PRIMEIRA_VERSAO_MUITO_NOVA = (3, 14)
-
-# (módulo importado, pacote do pip)
-DEPENDENCIAS: List[Tuple[str, str]] = [
-    ("PySide6", "PySide6"),
-    ("ollama", "ollama"),
-    ("langchain_core", "langchain-core"),
-    ("langchain_community", "langchain-community"),
-    ("langchain_text_splitters", "langchain-text-splitters"),
-    ("langchain_huggingface", "langchain-huggingface"),
-    ("langchain_chroma", "langchain-chroma"),
-    ("sentence_transformers", "sentence-transformers"),
-    ("chromadb", "chromadb"),
-    ("pypdf", "pypdf"),
-]
-
+PYTHON_MINIMO: Tuple[int, int, int] = (3, 10, 0)
+PYTHON_RECOMENDADO: Tuple[int, int, int] = (3, 11, 0)
 COMANDO_INSTALAR = "pip install -r requirements.txt"
+
+# (nome_amigavel, nome_no_importlib_metadata)
+DEPENDENCIAS: Tuple[Tuple[str, str], ...] = (
+    ("PySide6", "PySide6"),
+    ("Ollama", "ollama"),
+    ("ChromaDB", "chromadb"),
+    ("Sentence Transformers", "sentence-transformers"),
+)
 
 
 @dataclass(frozen=True)
-class Problema:
-    gravidade: str   # "erro" impede de abrir o app; "aviso" só informa
+class ProblemaAmbiente:
+    """Representa um problema encontrado no ambiente de execução."""
+
+    codigo: str
     texto: str
+    critico: bool = True
+
+
+def _formatar_versao(versao: Tuple[int, ...]) -> str:
+    return ".".join(str(parte) for parte in versao[:3])
+
+
+def versao_atual_python() -> Tuple[int, int, int]:
+    """Retorna a versão atual do interpretador Python como tupla `(major, minor, micro)`."""
+    info = sys.version_info
+    return (info.major, info.minor, info.micro)
+
+
+def verificar_python(versao: Optional[Tuple[int, int, int]] = None) -> List[ProblemaAmbiente]:
+    """Verifica se a versão do Python atende ao mínimo exigido e recomenda versões mais recentes."""
+    atual = versao if versao is not None else versao_atual_python()
+    problemas: List[ProblemaAmbiente] = []
+
+    if atual < PYTHON_MINIMO:
+        problemas.append(
+            ProblemaAmbiente(
+                codigo="python_incompativel",
+                texto=(
+                    f"Python {_formatar_versao(atual)} não é suportado pelo Tomo AI. "
+                    f"Use Python {_formatar_versao(PYTHON_MINIMO)} ou superior."
+                ),
+                critico=True,
+            )
+        )
+    elif atual < PYTHON_RECOMENDADO:
+        problemas.append(
+            ProblemaAmbiente(
+                codigo="python_antigo",
+                texto=(
+                    f"Você está usando Python {_formatar_versao(atual)}. "
+                    f"Recomendamos Python {_formatar_versao(PYTHON_RECOMENDADO)} ou superior para melhor desempenho."
+                ),
+                critico=False,
+            )
+        )
+
+    return problemas
 
 
 def versao_instalada(pacote: str) -> Optional[str]:
-    """Versão do pacote no Python atual, ou None se não estiver instalado."""
+    """Retorna a versão instalada de um pacote ou `None` se ele não estiver disponível."""
+    nome = (pacote or "").strip()
+    if not nome:
+        return None
     try:
-        return importlib.metadata.version(pacote)
+        return importlib.metadata.version(nome)
     except importlib.metadata.PackageNotFoundError:
+        return None
+    except Exception:
         return None
 
 
-def verificar_python(versao: tuple = tuple(sys.version_info[:3])) -> List[Problema]:
-    texto = ".".join(str(n) for n in versao[:3])
-    if tuple(versao[:2]) < VERSAO_MINIMA:
-        return [Problema("erro", f"O Python {texto} é antigo demais: use o Python {VERSAO_RECOMENDADA}.")]
-    if tuple(versao[:2]) >= PRIMEIRA_VERSAO_MUITO_NOVA:
-        return [Problema(
-            "aviso",
-            f"O Python {texto} é muito novo: algumas bibliotecas ainda não têm pacote pronto para ele e a "
-            f"instalação pode falhar pedindo um compilador C++. Se isso acontecer, use o Python {VERSAO_RECOMENDADA}.",
-        )]
-    return []
+def dependencias_ausentes(
+    versao_do_pacote: Callable[[str], Optional[str]] = versao_instalada,
+) -> List[Tuple[str, str]]:
+    """Retorna os pares `(rotulo, pacote_metadata)` que não estão instalados."""
+    ausentes: List[Tuple[str, str]] = []
+    for rotulo, pacote in DEPENDENCIAS:
+        if versao_do_pacote(pacote) is None:
+            ausentes.append((rotulo, pacote))
+    return ausentes
 
 
-def dependencias_ausentes(achar: Callable = importlib.util.find_spec) -> List[str]:
-    """Pacotes do pip que não estão instalados."""
-    return [pacote for modulo, pacote in DEPENDENCIAS if achar(modulo) is None]
-
-
-def verificar_ambiente(versao: tuple = tuple(sys.version_info[:3]), achar: Callable = importlib.util.find_spec) -> List[Problema]:
-    problemas = verificar_python(versao)
-    ausentes = dependencias_ausentes(achar)
+def verificar_ambiente(
+    versao_do_pacote: Callable[[str], Optional[str]] = versao_instalada,
+    versao_python: Optional[Tuple[int, int, int]] = None,
+) -> List[ProblemaAmbiente]:
+    """Executa as verificações básicas de Python e dependências do Tomo AI."""
+    achados = list(verificar_python(versao_python))
+    ausentes = dependencias_ausentes(versao_do_pacote)
     if ausentes:
-        problemas.append(Problema(
-            "erro",
-            f"Faltam bibliotecas neste Python ({sys.executable}): {', '.join(ausentes)}.\n"
-            f"Com o ambiente virtual ativado, rode:  {COMANDO_INSTALAR}\n"
-            "Se você abriu o projeto pelo VSCode, confirme que o interpretador escolhido é o do ambiente virtual "
-            "(Ctrl+Shift+P, \"Python: Select Interpreter\").",
-        ))
-    return problemas
+        nomes = ", ".join(rotulo for rotulo, _ in ausentes)
+        achados.append(
+            ProblemaAmbiente(
+                codigo="dependencias_ausentes",
+                texto=f"Dependências não instaladas ({nomes}). Rode: {COMANDO_INSTALAR}",
+                critico=True,
+            )
+        )
+    return achados
+
+
+def resumo_sistema() -> str:
+    """Retorna uma descrição curta do ambiente para logs e diagnósticos."""
+    return f"Python {platform.python_version()} em {platform.system()} {platform.release()}"

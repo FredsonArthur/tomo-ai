@@ -1,17 +1,26 @@
 """
-Histórico enviado ao modelo
----------------------------
+Histórico enviado ao modelo (Tomo AI)
+------------------------------------
 Os tipos do histórico (uma lista de mensagens com "role" e "content") e a função que escolhe quais
 mensagens recentes vão ao modelo em cada turno.
 """
 
-from typing import Dict, List
+from __future__ import annotations
+
+from typing import Dict, List, Sequence
 
 Mensagem = Dict[str, str]
 Historico = List[Mensagem]
 
 
-def janela_historico(chat_history: Historico, tamanho: int) -> Historico:
+def _clonar_mensagem(mensagem: Mensagem) -> Mensagem:
+    return {
+        "role": str(mensagem.get("role", "")),
+        "content": str(mensagem.get("content", "")),
+    }
+
+
+def janela_historico(chat_history: Sequence[Mensagem], tamanho: int) -> Historico:
     """
     Seleciona as mensagens que vão ao modelo: no máximo `tamanho`, sempre preservando a
     primeira (a abertura da cena) e as mais recentes. Assim, uma conversa longa não perde
@@ -21,14 +30,18 @@ def janela_historico(chat_history: Historico, tamanho: int) -> Historico:
     do Jogador). Em uma conversa que abre com o usuário, como a do modo Assistente, o recorte deixaria duas
     falas do usuário seguidas; por isso o Assistente não usa esta função (veja modes/assistente.py).
     """
-    if tamanho <= 0:
+    if tamanho <= 0 or not chat_history:
         return []
-    if len(chat_history) <= tamanho:
-        return list(chat_history)
-    if tamanho == 1:
-        return [chat_history[-1]]
 
-    recentes = chat_history[-(tamanho - 1):]
-    if recentes[0]["role"] == "assistant":  # evita duas falas seguidas do assistente
+    mensagens = [_clonar_mensagem(m) for m in chat_history]
+    if len(mensagens) <= tamanho:
+        return mensagens
+
+    if tamanho == 1:
+        return [mensagens[-1]]
+
+    recentes = mensagens[-(tamanho - 1) :]
+    if recentes[0].get("role") == "assistant":
         recentes = recentes[1:]
-    return [chat_history[0]] + recentes
+
+    return [mensagens[0]] + recentes

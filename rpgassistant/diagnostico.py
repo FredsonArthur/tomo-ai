@@ -1,8 +1,9 @@
 """
-Diagnóstico da instalação
--------------------------
-Mostra, em texto simples, tudo que costuma dar errado em uma instalação nova: versão do Python,
-bibliotecas, livros, base vetorial, banco de chats e Ollama. Útil para pedir ajuda: copie a saída.
+Diagnóstico da instalação do Tomo AI
+-------------------------------------
+Mostra, em texto simples, tudo que costuma dar errado em uma instalação nova ou ambiente de execução:
+versão do Python, bibliotecas, livros, base vetorial, banco de chats, pastas do agente e Ollama.
+Útil para pedir ajuda: copie a saída.
 
 Uso:  python -m rpgassistant.diagnostico
 """
@@ -33,6 +34,8 @@ class Diagnostico:
     modelos_instalados: Optional[List[str]]             # None se não deu para consultar o Ollama
     configuracao: Dict[str, object] = field(default_factory=dict)
     erro_banco: str = ""
+    rascunhos: int = 0
+    log_trajetoria: bool = False
 
 
 def _listar_modelos() -> Optional[List[str]]:
@@ -69,6 +72,13 @@ def _contar_livros() -> Dict[str, int]:
     return contagem
 
 
+def _contar_rascunhos() -> int:
+    pasta = config.settings.rascunhos_dir
+    if not pasta.is_dir():
+        return 0
+    return sum(1 for p in pasta.rglob("*") if p.is_file())
+
+
 def _contar_chats() -> Tuple[Optional[int], str]:
     caminho = config.settings.chats_db
     if not caminho.exists():
@@ -100,8 +110,15 @@ def coletar(versao_do_pacote: Callable[[str], Optional[str]] = ambiente.versao_i
         ollama_ativo=ativo,
         modelo=cfg.ollama_model,
         modelos_instalados=listar_modelos() if ativo else None,
-        configuracao={"relevancia_minima": cfg.relevancia_minima, "ollama_num_ctx": cfg.ollama_num_ctx,
-                      "pasta_de_dados": str(cfg.data_dir)},
+        configuracao={
+            "relevancia_minima": cfg.relevancia_minima,
+            "ollama_num_ctx": cfg.ollama_num_ctx,
+            "max_iteracoes_agente": cfg.max_iteracoes_agente,
+            "memoria_janela_agente": cfg.memoria_janela_agente,
+            "pasta_de_dados": str(cfg.data_dir),
+        },
+        rascunhos=_contar_rascunhos(),
+        log_trajetoria=cfg.trace_log_path.is_file(),
     )
 
 
@@ -130,7 +147,7 @@ def formatar(d: Diagnostico) -> str:
         return "[ok]" if ok else "[!!]"
 
     linhas = [
-        "DIAGNÓSTICO DO RPG AI ASSISTANT",
+        "DIAGNÓSTICO DO TOMO AI",
         "",
         f"Python:    {d.python}  ({d.executavel})",
         f"Sistema:   {d.sistema}",
@@ -145,6 +162,7 @@ def formatar(d: Diagnostico) -> str:
         f"  {marca(d.base_vetorial)} Base vetorial: {'indexada' if d.base_vetorial else 'ainda não indexada'}",
         f"  {marca(not d.erro_banco)} Banco de chats: "
         + (d.erro_banco if d.erro_banco else ("ainda não criado" if d.chats is None else f"{d.chats} chat(s)")),
+        f"  [ok] Agente: rascunhos={d.rascunhos}, log_trajetoria={'ativo' if d.log_trajetoria else 'não criado'}",
         "",
         "Ollama:",
         f"  {marca(d.ollama_ativo)} Serviço: {'respondendo' if d.ollama_ativo else 'NÃO está respondendo'}",

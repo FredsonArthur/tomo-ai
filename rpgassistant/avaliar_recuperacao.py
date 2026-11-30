@@ -1,238 +1,291 @@
 """
-Avaliação da busca nos livros
------------------------------
-Mede se a busca encontra, nos SEUS livros, o trecho que responde a cada pergunta de uma lista. Serve para
-saber se o tamanho dos trechos (chunk_size) e o resto da configuração da busca funcionam bem, e para
-descobrir as perguntas que a busca erra.
-
-Como funciona: para cada pergunta, a busca traz os `k` trechos mais parecidos. Um trecho "acerta" se
-contiver pelo menos um dos termos esperados (sem diferenciar maiúsculas, acentos nem quebras de linha, e
-começando em uma palavra: "Rage" vale em "Rages", mas não em "average") e, se a pergunta indicar um livro,
-se vier desse livro. O relatório mostra em que
-posição o primeiro acerto apareceu (1 é o melhor), de que livro veio o trecho que acertou e resume
-os números.
+Avaliação de recuperação vetorial do Tomo AI
+--------------------------------------------
+Executa um conjunto de consultas de teste contra a base vetorial e calcula métricas
+de recuperação (Hit@k, Recall@k e MRR) para apoiar ajustes de `chunk_size`,
+`chunk_overlap`, `top_k` e `relevancia_minima`.
 
 Uso:
-    python -m rpgassistant.avaliar_recuperacao
-    python -m rpgassistant.avaliar_recuperacao --perguntas minhas_perguntas.txt --k 5
-
-Sem --perguntas, usa PERGUNTAS_DE_EXEMPLO, escritas pensando em livros de D&D 5e em inglês, com alternativas
-em português. Elas são só um ponto de partida: os termos precisam existir nos seus livros. Para usar as
-suas, crie um arquivo de texto com uma pergunta por linha (linhas vazias e as que começam com # são
-ignoradas), neste formato:
-
-    pergunta | termo 1 ; termo 2 ; termo 3 | livro (opcional)
-
-Exemplo:
-    Quanto tempo dura um descanso longo? | at least 8 hours ; pelo menos 8 horas | Player's Handbook
+  python -m rpgassistant.avaliar_recuperacao
+  python -m rpgassistant.avaliar_recuperacao --dataset caminho/consultas.json --k 5
 """
 
 from __future__ import annotations
 
 import argparse
-import re
+import json
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from rpgassistant import config
-from rpgassistant.core.modos import normalizar
-from rpgassistant.errors import BaseVaziaError
 from rpgassistant.logs import configurar_logs
-from rpgassistant.services import rag
-from rpgassistant.services.rag import Trecho
+
+CasoConsulta = Tuple[str, Sequence[str]]  # (consulta, fontes/trechos esperados)
+ResultadoRecuperado = Dict[str, Any]
+FuncaoBusca = Callable[[str, int, Optional[str]], List[ResultadoRecuperado]]
 
 
 @dataclass(frozen=True)
-class Pergunta:
-    """Uma pergunta de teste e o que se espera achar no trecho que a responde."""
+class AvaliacaoConsulta:
+    """Resultado da avaliação de uma única consulta."""
 
-    texto: str
-    termos: Tuple[str, ...]   # basta um deles aparecer no trecho (alternativas, por exemplo em inglês e em português)
-    fonte: str = ""           # opcional: parte do nome do livro de onde o trecho deve vir
+    consulta: str
+    esperados: Tuple[str, ...]
+    recuperados: Tuple[str, ...]
+    similaridades: Tuple[float, ...]
+    acertou_top_k: bool
+    reciprocal_rank: float
 
-
-# Ponto de partida: termos de D&D 5e em inglês (com alternativas em português). Confira se existem nos seus livros.
-PERGUNTAS_DE_EXEMPLO = [
-    Pergunta("Como funciona a condição Agarrado?", ("Grappled", "Agarrado")),
-    Pergunta("Quanto tempo dura um descanso longo?", ("at least 8 hours", "8 hours long", "pelo menos 8 horas")),
-    Pergunta("O que é vantagem em um teste?", ("two d20", "second d20", "dois d20", "segundo d20")),
-    Pergunta("Como funciona o ataque de oportunidade?",
-             ("leaves your reach", "moves out of your reach", "sai do seu alcance")),
-    Pergunta("O que é uma salvaguarda contra morte?",
-             ("turn with 0 Hit Points", "three successes", "3 successes", "três sucessos")),
-    Pergunta("Qual o dano de uma queda?", ("every 10 feet", "10 feet you fall", "cada 10 pés", "cada 3 metros")),
-    Pergunta("Como funciona a iniciativa?",
-             ("roll Initiative", "rolls Initiative", "role iniciativa", "rolar iniciativa")),
-    Pergunta("Como funciona a concentração em magias?", ("Constitution saving throw", "salvaguarda de Constituição")),
-    Pergunta("Quais são as escolas de magia?", ("Abjuration", "Abjuração")),
-    Pergunta("O que faz um Bárbaro?", ("Rage", "Fúria")),
-    Pergunta("Quais raças posso escolher para o meu personagem?", ("Dragonborn", "Draconato")),
-    Pergunta("Como funciona a ação de Esquivar?",
-             ("Dodge action", "action Dodge", "ação Esquivar", "ação de Esquivar")),
-]
+    @property
+    def melhor_similaridade(self) -> Optional[float]:
+        return max(self.similaridades) if self.similaridades else None
 
 
 @dataclass(frozen=True)
-class Resultado:
-    """O que a busca fez com uma pergunta."""
+class RelatorioRecuperacao:
+    """Resumo agregado da avaliação de recuperação."""
 
-    pergunta: Pergunta
-    posicao: Optional[int]                 # posição (1 = melhor) do primeiro trecho que acertou; None se nenhum acertou
-    melhor_similaridade: Optional[float]   # similaridade do trecho mais parecido (None se a busca não trouxe nada)
-    primeiro_trecho: Optional[Trecho]      # o trecho mais parecido, para ajudar a entender as falhas
-    trecho_acertado: Optional[Trecho] = None   # o trecho que acertou (mostra de que livro veio); None se falhou
+    total_consultas: int
+    top_k: int
+    limiar_relevancia: float
+    hit_rate: float
+    mrr: float
+    media_melhor_similaridade: float
+    abaixo_do_limiar: int
+    detalhes: List[AvaliacaoConsulta] = field(default_factory=list)
+
+    def formatar_texto(self) -> str:
+        linhas = [
+            "AVALIAÇÃO DE RECUPERAÇÃO — TOMO AI",
+            "",
+            f"Consultas avaliadas:      {self.total_consultas}",
+            f"Top-K:                    {self.top_k}",
+            f"Limiar relevância:        {self.limiar_relevancia:.2f}",
+            f"Hit@K (acerto no top-K):  {self.hit_rate:.2%}",
+            f"MRR:                      {self.mrr:.4f}",
+            f"Média melhor similaridade:{self.media_melhor_similaridade:.4f}",
+            f"Abaixo do limiar:         {self.abaixo_do_limiar}",
+        ]
+        if self.detalhes:
+            linhas.append("")
+            linhas.append("Detalhes por consulta:")
+            for idx, item in enumerate(self.detalhes, start=1):
+                melhor = (
+                    f"{item.melhor_similaridade:.2f}"
+                    if item.melhor_similaridade is not None
+                    else "n/a"
+                )
+                status = "OK" if item.acertou_top_k else "MISS"
+                linhas.append(
+                    f"  {idx}. [{status}] RR={item.reciprocal_rank:.2f} | sim={melhor} | {item.consulta}"
+                )
+        return "\n".join(linhas)
 
 
-@dataclass(frozen=True)
-class Resumo:
-    """Os números do relatório."""
-
-    total: int
-    k: int
-    acertos_em_1: int    # o melhor trecho acertou
-    acertos_em_3: int    # algum dos 3 primeiros acertou
-    acertos_em_k: int    # algum dos k trechos acertou
-    mrr: float           # média de 1/posição (0 se não acertou); 1.00 significa sempre em 1º lugar
+def _normalizar_rotulo(texto: str) -> str:
+    return (texto or "").strip().lower()
 
 
-def _limpar(texto: str) -> str:
-    """Texto comparável: minúsculas, sem acentos e com qualquer sequência de espaços ou quebras de linha virando um espaço."""
-    return re.sub(r"\s+", " ", normalizar(texto)).strip()
+def _extrair_identificador(item: ResultadoRecuperado) -> str:
+    for chave in ("fonte", "origem", "livro", "documento", "id", "trecho"):
+        valor = item.get(chave)
+        if isinstance(valor, str) and valor.strip():
+            return valor.strip()
+    return ""
 
 
-def _contem_termo(texto_limpo: str, termo: str) -> bool:
-    """
-    O termo aparece no texto, começando no início de uma palavra? "Rage" vale em "Rages", mas não em "average"
-    nem em "courage"; "two d20" vale em "two d20s". Só o início é conferido, para não perder plurais e flexões.
-    """
-    termo_limpo = _limpar(termo)
-    return bool(termo_limpo) and re.search(rf"(?<!\w){re.escape(termo_limpo)}", texto_limpo) is not None
+def _extrair_similaridade(item: ResultadoRecuperado) -> float:
+    for chave in ("similaridade", "score", "relevancia"):
+        valor = item.get(chave)
+        if isinstance(valor, (int, float)) and not isinstance(valor, bool):
+            return max(0.0, min(1.0, float(valor)))
+    distancia = item.get("distancia")
+    if isinstance(distancia, (int, float)) and not isinstance(distancia, bool):
+        return max(0.0, min(1.0, 1.0 - float(distancia)))
+    return 0.0
 
 
-def trecho_confere(trecho: Trecho, pergunta: Pergunta) -> bool:
-    """O trecho tem algum dos termos esperados e, se a pergunta indica um livro, vem desse livro?"""
-    texto = _limpar(trecho.texto)
-    if not any(_contem_termo(texto, termo) for termo in pergunta.termos):
+def _corresponde_esperado(candidato: str, esperados: Sequence[str]) -> bool:
+    cand_norm = _normalizar_rotulo(candidato)
+    if not cand_norm:
         return False
-    return not pergunta.fonte or _limpar(pergunta.fonte) in _limpar(trecho.fonte)
+    for esp in esperados:
+        esp_norm = _normalizar_rotulo(esp)
+        if esp_norm and (esp_norm in cand_norm or cand_norm in esp_norm):
+            return True
+    return False
 
 
-def ler_perguntas(caminho: Path) -> List[Pergunta]:
-    """
-    Lê um arquivo de perguntas no formato  pergunta | termo 1 ; termo 2 | livro (opcional).
-    Linhas vazias e as que começam com # são ignoradas. Levanta ValueError, dizendo a linha, se algo estiver errado.
-    """
-    perguntas: List[Pergunta] = []
-    for numero, linha in enumerate(caminho.read_text(encoding="utf-8").splitlines(), start=1):
-        linha = linha.strip()
-        if not linha or linha.startswith("#"):
-            continue
-        partes = [parte.strip() for parte in linha.split("|")]
-        if len(partes) < 2 or not partes[0]:
-            raise ValueError(f"Linha {numero}: use  pergunta | termo 1 ; termo 2 | livro (opcional)")
-        termos = tuple(termo.strip() for termo in partes[1].split(";") if termo.strip())
-        if not termos:
-            raise ValueError(f"Linha {numero}: informe pelo menos um termo esperado depois do primeiro |")
-        perguntas.append(Pergunta(partes[0], termos, partes[2] if len(partes) > 2 else ""))
-    if not perguntas:
-        raise ValueError(f"{caminho.name}: nenhuma pergunta encontrada.")
-    return perguntas
+def carregar_casos_json(caminho: Path) -> List[CasoConsulta]:
+    """Carrega casos de avaliação de um arquivo JSON no formato [{'consulta': ..., 'esperados': [...]}]."""
+    bruto = json.loads(Path(caminho).read_text(encoding="utf-8"))
+    if not isinstance(bruto, list):
+        raise ValueError("O arquivo de dataset deve conter uma lista JSON de casos.")
+
+    casos: List[CasoConsulta] = []
+    for i, entrada in enumerate(bruto, start=1):
+        if not isinstance(entrada, dict):
+            raise ValueError(f"Item {i} do dataset inválido: esperado objeto JSON.")
+        consulta = str(entrada.get("consulta") or entrada.get("pergunta") or "").strip()
+        if not consulta:
+            raise ValueError(f"Item {i} do dataset não possui 'consulta'.")
+        esperados_raw = entrada.get("esperados") or entrada.get("fontes_esperadas") or []
+        if not isinstance(esperados_raw, list):
+            raise ValueError(f"Item {i} do dataset possui 'esperados' inválido.")
+        esperados = tuple(str(x).strip() for x in esperados_raw if str(x).strip())
+        casos.append((consulta, esperados))
+    return casos
 
 
-def avaliar(perguntas: Sequence[Pergunta], k: int,
-            buscar: Optional[Callable[[str, int], List[Trecho]]] = None) -> List[Resultado]:
-    """
-    Roda cada pergunta na busca e confere em que posição aparece o primeiro trecho que acerta.
-    `buscar` (padrão: rag.buscar_trechos) pode ser trocada nos testes. Levanta BaseVaziaError se os livros
-    ainda não foram indexados.
-    """
-    buscar = buscar or rag.buscar_trechos
-    resultados: List[Resultado] = []
-    for pergunta in perguntas:
-        trechos = buscar(pergunta.texto, k)
-        posicao = next((i for i, trecho in enumerate(trechos, start=1) if trecho_confere(trecho, pergunta)), None)
-        melhor = max((trecho.similaridade for trecho in trechos), default=None)
-        resultados.append(Resultado(pergunta, posicao, melhor, trechos[0] if trechos else None,
-                                    trechos[posicao - 1] if posicao else None))
-    return resultados
+def _buscar_padrao(consulta: str, top_k: int, livro: Optional[str] = None) -> List[ResultadoRecuperado]:
+    """Busca padrão usando o serviço de busca do projeto quando disponível."""
+    try:
+        from rpgassistant.services import rag_service  # type: ignore[attr-defined]
+    except ImportError as exc:
+        raise RuntimeError(
+            "Serviço de RAG não encontrado em 'rpgassistant.services'. "
+            "Forneça uma função `buscar` explícita ou verifique a estrutura do projeto."
+        ) from exc
+
+    if hasattr(rag_service, "buscar_trechos"):
+        return rag_service.buscar_trechos(consulta=consulta, top_k=top_k, livro=livro)
+    if hasattr(rag_service, "buscar"):
+        return rag_service.buscar(consulta, top_k=top_k, livro=livro)
+    raise RuntimeError("Nenhuma função de busca compatível encontrada em 'rpgassistant.services.rag_service'.")
 
 
-def resumir(resultados: Sequence[Resultado], k: int) -> Resumo:
-    """Conta os acertos por posição e calcula o MRR."""
-    posicoes = [r.posicao for r in resultados]
-    total = len(resultados)
-    return Resumo(
-        total=total,
-        k=k,
-        acertos_em_1=sum(1 for p in posicoes if p == 1),
-        acertos_em_3=sum(1 for p in posicoes if p is not None and p <= 3),
-        acertos_em_k=sum(1 for p in posicoes if p is not None),
-        mrr=(sum(1 / p for p in posicoes if p) / total) if total else 0.0,
+def avaliar_recuperacao(
+    casos: Iterable[CasoConsulta],
+    *,
+    buscar: FuncaoBusca = _buscar_padrao,
+    top_k: Optional[int] = None,
+    limiar_relevancia: Optional[float] = None,
+    livro: Optional[str] = None,
+) -> RelatorioRecuperacao:
+    """Avalia uma coleção de consultas e retorna um `RelatorioRecuperacao`."""
+    cfg = config.settings
+    k = max(1, int(top_k if top_k is not None else cfg.top_k_assistente))
+    limiar = float(limiar_relevancia if limiar_relevancia is not None else cfg.relevancia_minima)
+
+    lista_casos = list(casos)
+    if not lista_casos:
+        return RelatorioRecuperacao(
+            total_consultas=0,
+            top_k=k,
+            limiar_relevancia=limiar,
+            hit_rate=0.0,
+            mrr=0.0,
+            media_melhor_similaridade=0.0,
+            abaixo_do_limiar=0,
+            detalhes=[],
+        )
+
+    detalhes: List[AvaliacaoConsulta] = []
+    acertos = 0
+    soma_rr = 0.0
+    melhores_sim: List[float] = []
+    abaixo_limiar = 0
+
+    for consulta, esperados_seq in lista_casos:
+        esperados = tuple(esperados_seq)
+        resultados = list(buscar(consulta, k, livro) or [])[:k]
+
+        ids_rec = tuple(_extrair_identificador(r) for r in resultados)
+        sims_rec = tuple(_extrair_similaridade(r) for r in resultados)
+
+        melhor_sim = max(sims_rec) if sims_rec else None
+        if melhor_sim is not None:
+            melhores_sim.append(melhor_sim)
+            if melhor_sim < limiar:
+                abaixo_limiar += 1
+        else:
+            abaixo_limiar += 1
+
+        rr = 0.0
+        for rank, identificador in enumerate(ids_rec, start=1):
+            if esperados and _corresponde_esperado(identificador, esperados):
+                rr = 1.0 / rank
+                break
+
+        acertou = rr > 0.0
+        if acertou:
+            acertos += 1
+        soma_rr += rr
+
+        detalhes.append(
+            AvaliacaoConsulta(
+                consulta=consulta,
+                esperados=esperados,
+                recuperados=ids_rec,
+                similaridades=sims_rec,
+                acertou_top_k=acertou,
+                reciprocal_rank=rr,
+            )
+        )
+
+    total = len(detalhes)
+    return RelatorioRecuperacao(
+        total_consultas=total,
+        top_k=k,
+        limiar_relevancia=limiar,
+        hit_rate=acertos / total,
+        mrr=soma_rr / total,
+        media_melhor_similaridade=(sum(melhores_sim) / len(melhores_sim)) if melhores_sim else 0.0,
+        abaixo_do_limiar=abaixo_limiar,
+        detalhes=detalhes,
     )
 
 
-def _porcentagem(parte: int, total: int) -> str:
-    return f"{parte / total:.0%}" if total else "-"
-
-
-def imprimir_relatorio(resultados: Sequence[Resultado], resumo: Resumo) -> None:
-    """Mostra uma linha por pergunta, os detalhes das que falharam e o resumo."""
-    print(f"Perguntas (k = {resumo.k}). Posição 1 é o melhor; \"falhou\" é nenhum acerto entre os {resumo.k} trechos:\n")
-    for resultado in resultados:
-        posicao = f"#{resultado.posicao}" if resultado.posicao else "falhou"
-        similaridade = f"{resultado.melhor_similaridade:.2f}" if resultado.melhor_similaridade is not None else "--"
-        livro = f"  [{resultado.trecho_acertado.fonte}]" if resultado.trecho_acertado else ""
-        print(f"  {posicao:<7} {similaridade:>5}  {resultado.pergunta.texto}{livro}")
-
-    falhas = [r for r in resultados if r.posicao is None]
-    if falhas:
-        print("\nPERGUNTAS SEM ACERTO (confira se os termos esperados existem no seu livro):")
-        for resultado in falhas:
-            print(f"  - {resultado.pergunta.texto}")
-            print(f"      termos esperados: {' ; '.join(resultado.pergunta.termos)}")
-            if resultado.pergunta.fonte:
-                print(f"      livro esperado: {resultado.pergunta.fonte}")
-            trecho = resultado.primeiro_trecho
-            if trecho is not None:
-                trecho_curto = " ".join(trecho.texto.split())[:160]
-                print(f"      trecho mais parecido: {trecho.fonte} ({trecho.similaridade:.2f}): \"{trecho_curto}\"")
-
-    print(f"\nRESUMO ({resumo.total} perguntas, k = {resumo.k})")
-    print(f"  Acertou em 1º lugar:            {resumo.acertos_em_1} de {resumo.total} ({_porcentagem(resumo.acertos_em_1, resumo.total)})")
-    print(f"  Acertou entre os 3 primeiros:   {resumo.acertos_em_3} de {resumo.total} ({_porcentagem(resumo.acertos_em_3, resumo.total)})")
-    print(f"  Acertou entre os {resumo.k} primeiros:   {resumo.acertos_em_k} de {resumo.total} ({_porcentagem(resumo.acertos_em_k, resumo.total)})")
-    print(f"  MRR (média de 1/posição):       {resumo.mrr:.2f}  (1.00 = sempre em 1º lugar)")
-    if falhas:
-        print("\nSe o trecho mais parecido de uma falha trata do assunto certo, mas sem o termo esperado, ajuste o termo.")
-        print("Se ele é de outro assunto, a busca errou: veja chunk_size e chunk_overlap em rpgassistant/config.py.")
+def _construir_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Avalia a recuperação vetorial do Tomo AI.")
+    parser.add_argument(
+        "--dataset",
+        type=Path,
+        default=None,
+        help="Caminho para arquivo JSON com consultas e fontes esperadas.",
+    )
+    parser.add_argument(
+        "--k",
+        type=int,
+        default=None,
+        help="Quantidade de resultados (top-K) avaliados por consulta.",
+    )
+    parser.add_argument(
+        "--limiar",
+        type=float,
+        default=None,
+        help="Limiar mínimo de similaridade para contagem de relevância.",
+    )
+    parser.add_argument(
+        "--livro",
+        type=str,
+        default=None,
+        help="Filtro opcional de livro ou fonte.",
+    )
+    return parser
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """Ponto de entrada de `python -m rpgassistant.avaliar_recuperacao`. Devolve 0 se avaliou e 1 se não deu."""
-    parser = argparse.ArgumentParser(description="Mede se a busca nos livros encontra o trecho certo para cada pergunta.")
-    parser.add_argument("--perguntas", type=Path, help="arquivo com  pergunta | termo 1 ; termo 2 | livro (opcional)")
-    parser.add_argument("--k", type=int, help="quantos trechos a busca traz (padrão: top_k_assistente)")
-    args = parser.parse_args(argv)
-
     configurar_logs()
-    k = args.k if args.k is not None else config.settings.top_k_assistente
-    if k < 1:
-        print("ERRO: --k precisa ser 1 ou mais.")
+    args = _construir_parser().parse_args(argv)
+
+    if args.dataset is None:
+        print(
+            "Nenhum --dataset informado. Crie um arquivo JSON com "
+            "[{\"consulta\": \"...\", \"esperados\": [\"livro.md\"]}] e passe via --dataset."
+        )
         return 1
-    try:
-        perguntas = ler_perguntas(args.perguntas) if args.perguntas else PERGUNTAS_DE_EXEMPLO
-    except (OSError, ValueError) as e:
-        print(f"ERRO: {e}")
-        return 1
-    try:
-        resultados = avaliar(perguntas, k)
-    except BaseVaziaError as e:
-        # Sem livros indexados não há o que medir; a mensagem do erro já diz o comando para indexar.
-        print(e)
-        return 1
-    imprimir_relatorio(resultados, resumir(resultados, k))
+
+    casos = carregar_casos_json(args.dataset)
+    relatorio = avaliar_recuperacao(
+        casos,
+        top_k=args.k,
+        limiar_relevancia=args.limiar,
+        livro=args.livro,
+    )
+    print(relatorio.formatar_texto())
     return 0
 
 

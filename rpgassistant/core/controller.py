@@ -1,41 +1,45 @@
 """
-Controlador de chat
--------------------
+Controlador de chat (Tomo AI)
+-----------------------------
 Toda a lógica de uma conversa, sem interface: escolher o modo na primeira mensagem, configurar a
-aventura ou o personagem, responder em cada modo (Assistente "só os livros", Mestre, Jogador), gerar
-o feedback e salvar tudo no banco. A janela só exibe o que este controlador devolve.
+aventura ou o personagem, responder em cada modo (Assistente "só os livros", Mestre, Jogador, ou
+fluxo agêntico com ferramentas e confirmação humana), gerar o feedback e salvar tudo no banco.
 
 O resultado de cada ação é um `Turno`. Mensagens que não precisam do modelo (avisos, recusas,
-saudações) já vêm salvas; quando o modelo é necessário, itere `turno.tokens()` (de preferência fora da
-thread da interface) e depois chame `turno.concluir()` para gravar a resposta. Em todos os modos a
-resposta chega em streaming, então a iteração pode ser interrompida no meio (botão Parar): nesse caso,
-chame `turno.cancelar()` para desfazer a pergunta.
-Depois de `concluir()`, a janela deve recarregar as mensagens do chat: se o modelo recusar a pergunta, a
-pergunta que estava salva é trocada por um aviso.
-
-Comandos: as mensagens que começam com `/` só são comandos se forem um dos COMANDOS_CONHECIDOS ou se
-forem uma palavra só (veja `ler_comando`). Algo como "/me ataca o goblin" é uma mensagem normal.
-
-Falhas: se algo der errado depois de a pergunta do usuário ser salva (e antes de a resposta chegar), a pergunta
-é desfeita e o erro continua subindo (veja `_desfazer_pergunta_se_falhar`), para ela não ficar solta no chat.
+saudações ou respostas agênticas síncronas) já vêm salvas ou prontas; quando há streaming, itere
+`turno.tokens()` (de preferência fora da thread da interface) e depois chame `turno.concluir()`.
+Quando o agente solicitar confirmação humana para uma ação com efeito (ex.: gravar rascunho em disco),
+`turno.aguardando_confirmacao` será True e a interface deve chamar `confirmar_acao(chat_id, confirmado)`.
 """
 
 from __future__ import annotations
 
 import logging
 from contextlib import contextmanager
-from typing import Callable, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from rpgassistant.core import policy
 from rpgassistant.core.chats import GerenciadorDeChats
 from rpgassistant.core.mode_selection import MSG_BOAS_VINDAS, MSG_REPETIR, escolher_modo
 from rpgassistant.core.models import (
-    PAPEL_ASSISTENTE, PAPEL_SISTEMA, PAPEL_USUARIO, TIPO_AJUDA, TIPO_AVISO, TIPO_FEEDBACK,
-    Chat, MensagemChat,
+    PAPEL_ASSISTENTE,
+    PAPEL_SISTEMA,
+    PAPEL_USUARIO,
+    TIPO_AJUDA,
+    TIPO_AVISO,
+    TIPO_FEEDBACK,
+    Chat,
+    MensagemChat,
 )
 from rpgassistant.core.modos import MODO_ASSISTENTE, MODO_JOGADOR, MODO_MESTRE, ROTULOS_MODO, normalizar
+from rpgassistant.core.runtime import CoordenadorAgente, RespostaTurnoUI
+from rpgassistant.core.tools import AcaoPendente
 from rpgassistant.errors import (
-    BaseVaziaError, BuscaNosLivrosError, ModoJaDefinidoError, OllamaError, RPGAssistantError,
+    BaseVaziaError,
+    BuscaNosLivrosError,
+    ModoJaDefinidoError,
+    OllamaError,
+    RPGAssistantError,
 )
 from rpgassistant.modes import assistente, jogador, mestre
 
@@ -56,6 +60,7 @@ AJUDA_CHAT = """**Como usar**
 - Cada chat tem um modo fixo (Assistente, Mestre ou Jogador), escolhido na primeira mensagem. Para usar outro modo, abra um novo chat.
 - `/ajuda`: mostra esta ajuda.
 - `/feedback`: no modo Jogador, a IA sai do personagem e analisa a sua condução como Mestre.
+- Ações com efeito (como salvar rascunhos de sessão em disco) sempre pedem confirmação explícita antes de gravar.
 - Um texto que começa com `/` seguido de outras palavras, como `/me ataca o goblin`, não é comando: é enviado como mensagem normal."""
 
 _MSG_MODO_ATIVADO = {
@@ -69,14 +74,6 @@ _MSG_MODO_ATIVADO = {
 def ler_comando(texto: str) -> str:
     """
     Diz se `texto` é um comando e devolve a palavra do comando (minúscula e sem acento), ou "" se não for.
-
-    É comando:
-    - um texto que começa com um dos COMANDOS_CONHECIDOS, mesmo com mais palavras depois
-      ("/ajuda por favor" vale como "/ajuda");
-    - um texto de uma palavra só que começa com "/" e não é conhecido (por exemplo, o erro de digitação
-      "/ajud"). Nesse caso o controlador mostra a ajuda, em vez de mandar o texto ao modelo.
-    Não é comando: um texto com várias palavras que começa com "/" e não é um comando conhecido, como
-    "/me ataca o goblin". Em um jogo de RPG, é uma ação como qualquer outra e vai ao modelo.
     """
     if not texto.startswith("/"):
         return ""
@@ -90,41 +87,48 @@ def ler_comando(texto: str) -> str:
 class Turno:
     """
     Resultado de uma ação do usuário. `salvas` são as mensagens já gravadas. Se houver trabalho com o
-    modelo, `tokens()` o executa e entrega o texto aos poucos (a cada pedaço, `texto_visivel` diz o que
-    mostrar), e `concluir()` grava a resposta final. Se o modelo falhar, a pergunta é desfeita.
+    modelo, `tokens()` o executa e entrega o texto aos poucos, e `concluir()` grava a resposta final.
+    Também carrega metadados agênticos (`resposta_agente`, `aguardando_confirmacao`, `acao_pendente`).
     """
 
-    def __init__(self, salvas: Optional[List[MensagemChat]] = None,
-                 produzir: Optional[Callable[[], Iterator[str]]] = None,
-                 concluir: Optional[Callable[[str], MensagemChat]] = None,
-                 descartar: Optional[Callable[[], None]] = None,
-                 visivel: Optional[Callable[[str], str]] = None) -> None:
-        """
-        salvas:    mensagens que o turno já gravou no banco.
-        produzir:  função que devolve os pedaços da resposta (None se o turno não usa o modelo).
-        concluir:  função que recebe o texto acumulado e grava a resposta final.
-        descartar: função que desfaz a pergunta salva (usada se o modelo falhar ou o usuário parar).
-        visivel:   função que recebe o texto acumulado e devolve o que mostrar na tela.
-        """
+    def __init__(
+        self,
+        salvas: Optional[List[MensagemChat]] = None,
+        produzir: Optional[Callable[[], Iterator[str]]] = None,
+        concluir: Optional[Callable[[str], MensagemChat]] = None,
+        descartar: Optional[Callable[[], None]] = None,
+        visivel: Optional[Callable[[str], str]] = None,
+        resposta_agente: Optional[RespostaTurnoUI] = None,
+    ) -> None:
         self.salvas: List[MensagemChat] = list(salvas or [])
         self._produzir = produzir
         self._concluir = concluir
         self._descartar = descartar
         self._visivel = visivel or (lambda texto: texto)
+        self.resposta_agente = resposta_agente
         self.texto = ""
-        self.resposta: Optional[MensagemChat] = None
+        self.resposta: Optional[MensagemChat] = self.salvas[-1] if (self.salvas and produzir is None) else None
 
     @property
     def precisa_modelo(self) -> bool:
-        """True se o turno ainda depende do modelo (há resposta a receber e a gravar)."""
+        """True se o turno ainda depende do modelo em streaming."""
         return self._produzir is not None
 
+    @property
+    def aguardando_confirmacao(self) -> bool:
+        """True se o agente pausou esperando confirmação humana para ação com efeito."""
+        return bool(self.resposta_agente and self.resposta_agente.aguardando_confirmacao)
+
+    @property
+    def acao_pendente(self) -> Optional[AcaoPendente]:
+        return self.resposta_agente.acao_pendente if self.resposta_agente else None
+
     def texto_visivel(self) -> str:
-        """O texto acumulado, já ajustado para exibição (sem a sentinela nem a linha de estado)."""
+        """O texto acumulado, já ajustado para exibição."""
         return self._visivel(self.texto)
 
     def tokens(self) -> Iterator[str]:
-        """Entrega a resposta aos poucos. Se o Ollama falhar no meio, a pergunta é desfeita antes de o erro subir."""
+        """Entrega a resposta aos poucos. Se o Ollama falhar no meio, a pergunta é desfeita."""
         if self._produzir is None:
             return
         try:
@@ -142,7 +146,7 @@ class Turno:
     def concluir(self) -> Optional[MensagemChat]:
         """Grava a resposta final. Devolve a mensagem salva (ou None se o turno não tinha modelo)."""
         if self._concluir is None:
-            return None
+            return self.resposta
         try:
             self.resposta = self._concluir(self.texto)
         except OllamaError:
@@ -160,8 +164,14 @@ class Turno:
 class ControladorDeChat:
     """Lógica de todos os chats: recebe o que o usuário faz e devolve um `Turno`."""
 
-    def __init__(self, gerenciador: GerenciadorDeChats) -> None:
+    def __init__(
+        self,
+        gerenciador: GerenciadorDeChats,
+        coordenador: Optional[CoordenadorAgente] = None,
+    ) -> None:
         self.chats = gerenciador
+        self.coordenador = coordenador
+        self._pendencias_por_chat: Dict[int, Dict[str, Any]] = {}
 
     # ---------- estado do chat ----------
     def fase(self, chat_id: int) -> str:
@@ -174,6 +184,10 @@ class ControladorDeChat:
         if chat.modo == MODO_JOGADOR and FICHA not in chat.estado:
             return FASE_CONFIGURAR
         return FASE_CONVERSA
+
+    def pendencia_do_chat(self, chat_id: int) -> Optional[Dict[str, Any]]:
+        """Devolve o contexto de ação pendente de confirmação para o chat, se houver."""
+        return self._pendencias_por_chat.get(chat_id)
 
     def boas_vindas(self, chat_id: int) -> Optional[MensagemChat]:
         """Mostra o menu de modos em um chat ainda vazio. Não faz nada se o chat já tem mensagens."""
@@ -189,7 +203,7 @@ class ControladorDeChat:
             raise ValueError("A mensagem está vazia.")
         chat = self.chats.repositorio.obter_chat(chat_id)
         fase = self.fase(chat_id)
-        comando = ler_comando(texto)  # "" quando a mensagem não é um comando
+        comando = ler_comando(texto)
 
         if comando == "/ajuda":
             return self._local(chat_id, (PAPEL_USUARIO, texto, TIPO_AVISO), (PAPEL_ASSISTENTE, AJUDA_CHAT, TIPO_AJUDA))
@@ -202,11 +216,106 @@ class ControladorDeChat:
         if comando:
             return self._comando_de_modo(chat, texto, comando)
 
+        if self.coordenador is not None and self._deve_usar_agente(chat, texto):
+            return self._turno_agente(chat, texto)
+
         if chat.modo == MODO_ASSISTENTE:
             return self._assistente(chat, texto)
         if chat.modo == MODO_MESTRE:
             return self._mestre(chat, texto)
         return self._jogador(chat, texto)
+
+    def confirmar_acao(self, chat_id: int, confirmado: bool) -> Turno:
+        """Resolve a confirmação humana pendente no chat e continua o turno do agente."""
+        if self.coordenador is None:
+            raise ValueError("O coordenador do agente não está configurado.")
+        pendencia = self._pendencias_por_chat.pop(chat_id, None)
+        if pendencia is None:
+            raise ValueError("Não há ação pendente de confirmação neste chat.")
+
+        chat = self.chats.repositorio.obter_chat(chat_id)
+        mensagens = self.chats.mensagens(chat_id)
+        estado = self.chats.estado(chat_id)
+
+        resposta_ui = self.coordenador.confirmar_acao(
+            pendente=pendencia["pendente"],
+            confirmado=confirmado,
+            mensagem_usuario=pendencia["mensagem_usuario"],
+            historico=mensagens,
+            estado_sessao=estado,
+            trajetoria_anterior=pendencia.get("trajetoria"),
+            chat_id=chat_id,
+            modo=chat.modo,
+        )
+        return self._persistir_resposta_agente(chat, pendencia["mensagem_usuario"], resposta_ui)
+
+    def _deve_usar_agente(self, chat: Chat, texto: str) -> bool:
+        """Usa o laço agêntico no modo Assistente ou quando há pedido explícito de ferramenta/rascunho/dados."""
+        if chat.modo == MODO_ASSISTENTE:
+            return True
+        norm = normalizar(texto)
+        gatilhos = ("rascunho", "salvar", "gravar", "anotar sessao", "rolar ", "role ")
+        return any(g in norm for g in gatilhos)
+
+    def _turno_agente(self, chat: Chat, texto: str) -> Turno:
+        """Executa o turno pelo CoordenadorAgente, pausando se houver confirmação humana pendente."""
+        self.chats.titulo_automatico(chat.id, texto)
+        mensagens = self.chats.mensagens(chat.id)
+        estado = self.chats.estado(chat.id)
+        usuario = self.chats.registrar(chat.id, PAPEL_USUARIO, texto)
+
+        try:
+            resposta_ui = self.coordenador.rodar_turno(
+                mensagem_usuario=texto,
+                historico=mensagens,
+                estado_sessao=estado,
+                chat_id=chat.id,
+                modo=chat.modo,
+            )
+        except Exception:
+            self.chats.descartar(usuario)
+            raise
+
+        return self._persistir_resposta_agente(chat, texto, resposta_ui, usuario_salvo=usuario)
+
+    def _persistir_resposta_agente(
+        self,
+        chat: Chat,
+        mensagem_usuario: str,
+        resposta_ui: RespostaTurnoUI,
+        usuario_salvo: Optional[MensagemChat] = None,
+    ) -> Turno:
+        """Salva o pedido de confirmação ou a resposta final do agente no histórico do chat."""
+        salvas: List[MensagemChat] = [usuario_salvo] if usuario_salvo is not None else []
+        extras = {
+            "trajetoria": resposta_ui.texto_trajetoria,
+            "aguardando_confirmacao": resposta_ui.aguardando_confirmacao,
+        }
+
+        if resposta_ui.aguardando_confirmacao and resposta_ui.acao_pendente is not None:
+            self._pendencias_por_chat[chat.id] = {
+                "pendente": resposta_ui.acao_pendente,
+                "mensagem_usuario": mensagem_usuario,
+                "trajetoria": resposta_ui.trajetoria,
+            }
+            aviso = self.chats.registrar(
+                chat.id,
+                PAPEL_SISTEMA,
+                resposta_ui.texto_principal,
+                TIPO_AVISO,
+                extras=extras,
+            )
+            salvas.append(aviso)
+            return Turno(salvas=salvas, resposta_agente=resposta_ui)
+
+        msg_assistente = self.chats.registrar(
+            chat.id,
+            PAPEL_ASSISTENTE,
+            resposta_ui.texto_principal,
+            extras=extras,
+        )
+        salvas.append(msg_assistente)
+        return Turno(salvas=salvas, resposta_agente=resposta_ui)
 
     def _comando_de_modo(self, chat: Chat, texto: str, comando: str) -> Turno:
         """Comandos como /mestre dentro de um chat: o modo não muda, então só explica (ou mostra a ajuda)."""
@@ -229,8 +338,11 @@ class ControladorDeChat:
             return self._local(chat.id, (PAPEL_USUARIO, texto, TIPO_AVISO), (PAPEL_ASSISTENTE, MSG_REPETIR, TIPO_AVISO))
 
         self.chats.definir_modo(chat.id, escolha.modo)
-        if escolha.pergunta:  # a primeira mensagem já é uma pergunta de regras: responda
-            return self._assistente(self.chats.repositorio.obter_chat(chat.id), texto)
+        if escolha.pergunta:
+            chat_atualizado = self.chats.repositorio.obter_chat(chat.id)
+            if self.coordenador is not None:
+                return self._turno_agente(chat_atualizado, texto)
+            return self._assistente(chat_atualizado, texto)
         return self._local(chat.id, (PAPEL_USUARIO, texto, TIPO_AVISO),
                            (PAPEL_ASSISTENTE, _MSG_MODO_ATIVADO[escolha.modo], TIPO_AVISO))
 
@@ -243,12 +355,10 @@ class ControladorDeChat:
         except BaseVaziaError as e:
             return self._local(chat.id, (PAPEL_USUARIO, texto, TIPO_AVISO), (PAPEL_ASSISTENTE, str(e), TIPO_AVISO))
         except RPGAssistantError:
-            raise  # os erros do próprio app já trazem uma mensagem pronta para o usuário
+            raise
         except ImportError:
-            raise  # biblioteca não instalada: a janela mostra o comando "pip install -r requirements.txt"
+            raise
         except Exception as e:
-            # Falha técnica da busca (Chroma, modelo de embeddings, disco): guarda o detalhe no log e mostra
-            # uma mensagem clara, em vez de "Erro inesperado". Nada foi salvo ainda, então não há o que desfazer.
             logger.warning("Falha ao consultar os livros para o Assistente: %s", e, exc_info=True)
             raise BuscaNosLivrosError(
                 f"Não consegui consultar os livros agora ({type(e).__name__}: {e}). "
@@ -267,7 +377,7 @@ class ControladorDeChat:
             if not bruto.strip():
                 raise OllamaError("O modelo não devolveu texto. Tente de novo.")
             if policy.eh_recusa_do_modelo(bruto):
-                self.chats.descartar(usuario)  # a pergunta recusada não entra no histórico do modelo
+                self.chats.descartar(usuario)
                 return self._recusa(chat.id, texto, {"recusada": True, "metricas": "O modelo não encontrou a resposta nos trechos."}).salvas[-1]
             metricas = assistente.formatar_metricas(stream.prompt_tokens, stream.completion_tokens,
                                                     consulta.consulta_busca, texto)
@@ -350,23 +460,17 @@ class ControladorDeChat:
         historico = self.chats.historico_para_llm(chat.id)
         usuario = self.chats.registrar(chat.id, PAPEL_USUARIO, texto)
 
-        # Só monta o prompt: o modelo é chamado quando a janela começa a consumir `stream.tokens`, e uma
-        # falha nesse momento (OllamaError) desfaz a pergunta, como nos outros modos.
         with self._desfazer_pergunta_se_falhar(usuario):
             stream = jogador.run_player_simulator_turn_stream(
                 texto, estado[FICHA], historico, estado.get(ARQUETIPO, jogador.ARQUETIPOS_DISPONIVEIS[0]),
                 estado.get(ARQUETIPO_TEXTO, ""))
 
         def concluir(_acumulado: str) -> MensagemChat:
-            # A fala vale o `stream.texto`, e não o texto acumulado pelo Turno: se a primeira tentativa vier
-            # fora do formato, o Turno teria as duas tentativas juntas, e o stream guarda só a que vale.
             fala = stream.texto.strip()
             if not fala:
                 raise OllamaError("O modelo não devolveu texto. Tente de novo.")
             return self.chats.registrar(chat.id, PAPEL_ASSISTENTE, fala)
 
-        # Pelo mesmo motivo, o que aparece na tela também vem do `stream.texto` (e fica vazio, mostrando
-        # "…", enquanto a segunda tentativa não começa a chegar).
         return Turno([usuario], stream.tokens, concluir, lambda: self.chats.descartar(usuario),
                      lambda _acumulado: stream.texto)
 
@@ -379,7 +483,6 @@ class ControladorDeChat:
         if not jogador.historico_suficiente(historico):
             return self._local(chat_id, (PAPEL_ASSISTENTE, jogador.AVISO_HISTORICO_CURTO, TIPO_AJUDA))
 
-        # Não há pergunta salva a desfazer: o feedback só é gravado em `concluir`, então parar ou falhar não deixa rastro.
         stream = jogador.iniciar_feedback_stream(historico)
 
         def concluir(bruto: str) -> MensagemChat:
@@ -392,11 +495,6 @@ class ControladorDeChat:
     # ---------- internos ----------
     @contextmanager
     def _desfazer_pergunta_se_falhar(self, usuario: MensagemChat) -> Iterator[None]:
-        """
-        Para usar em volta do código que monta o turno DEPOIS de a pergunta do usuário ser salva. Se qualquer
-        erro acontecer ali, a pergunta é desfeita (para não ficar solta no chat, sem resposta) e o erro
-        continua subindo para a janela mostrar.
-        """
         try:
             yield
         except Exception:
@@ -404,13 +502,11 @@ class ControladorDeChat:
             raise
 
     def _local(self, chat_id: int, *mensagens: tuple) -> Turno:
-        """Turno sem modelo: grava as mensagens (papel, texto, tipo[, extras]) e as devolve."""
         salvas = [self.chats.registrar(chat_id, papel, texto, tipo, (resto[0] if resto else None))
                   for papel, texto, tipo, *resto in mensagens]
         return Turno(salvas)
 
     def _exigir_configuracao(self, chat_id: int, modo: str) -> None:
-        """Garante que o chat está no modo certo e ainda por configurar; senão, levanta o erro adequado."""
         chat = self.chats.repositorio.obter_chat(chat_id)
         if chat.modo != modo:
             raise ModoJaDefinidoError(f"Este chat não está no modo {ROTULOS_MODO[modo]}.")
@@ -419,6 +515,5 @@ class ControladorDeChat:
 
     @staticmethod
     def _validar_arquetipo(arquetipo: str) -> None:
-        """Levanta ValueError se o perfil de jogador não for um dos oferecidos."""
         if arquetipo not in jogador.ARQUETIPOS_DISPONIVEIS:
             raise ValueError(f"Perfil inválido: {arquetipo!r} (use um de {', '.join(jogador.ARQUETIPOS_DISPONIVEIS)}).")

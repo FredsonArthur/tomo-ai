@@ -1,14 +1,16 @@
 """
 Configurações globais
 ---------------------
-Reúne caminhos, parâmetros do RAG e do modelo em um objeto tipado e imutável (`settings`).
+Reúne caminhos, parâmetros do RAG, do modelo e do agente em um objeto tipado e imutável (`settings`).
 Nada acontece ao importar este módulo: as pastas só são criadas quando `garantir_pastas()` é chamado.
 
 Variáveis de ambiente:
-- OLLAMA_MODEL    modelo do Ollama (padrão: llama3)
-- OLLAMA_NUM_CTX  janela de contexto em tokens (padrão: 8192)
-- RPG_DATA_DIR    pasta de dados (padrão: <projeto>/data)
-- RPG_RELEVANCIA_MINIMA  limiar do Assistente "só os livros" (0 a 1; veja python -m rpgassistant.calibrar)
+- OLLAMA_MODEL          modelo do Ollama (padrão: llama3)
+- OLLAMA_NUM_CTX        janela de contexto em tokens (padrão: 8192)
+- RPG_DATA_DIR          pasta de dados (padrão: <projeto>/data)
+- RPG_RELEVANCIA_MINIMA limiar do Assistente "só os livros" (0 a 1; veja python -m rpgassistant.calibrar)
+- TOMO_MAX_ITERACOES    limite de passos por turno do agente (padrão: 5)
+- TOMO_MEMORIA_JANELA   quantidade de mensagens recentes na memória de curto prazo do agente (padrão: 12)
 """
 
 from __future__ import annotations
@@ -29,14 +31,17 @@ _TEMPERATURAS_ARQUETIPO: Dict[str, float] = {
 }
 
 
-def _inteiro_do_ambiente(nome: str, padrao: int) -> int:
+def _inteiro_do_ambiente(nome: str, padrao: int, minimo: int = 1) -> int:
     valor = os.getenv(nome)
     if valor is None or not valor.strip():
         return padrao
     try:
-        return int(valor)
+        numero = int(valor)
     except ValueError as e:
         raise ValueError(f"A variável de ambiente {nome} precisa ser um número inteiro (recebi {valor!r}).") from e
+    if numero < minimo:
+        raise ValueError(f"A variável de ambiente {nome} precisa ser maior ou igual a {minimo} (recebi {valor!r}).")
+    return numero
 
 
 def _decimal_do_ambiente(nome: str, padrao: float) -> float:
@@ -54,7 +59,7 @@ def _decimal_do_ambiente(nome: str, padrao: float) -> float:
 
 @dataclass(frozen=True)
 class Config:
-    """Configuração do assistente. Para testes, crie uma nova com `dataclasses.replace`."""
+    """Configuração do Tomo AI. Para testes, crie uma nova com `dataclasses.replace`."""
 
     data_dir: Path = BASE_DIR / "data"
 
@@ -75,6 +80,10 @@ class Config:
 
     # Quantidade de mensagens recentes enviadas ao modelo (Mestre e Jogador)
     history_window: int = 10
+
+    # Parâmetros do agente (2ª Unidade: laço controlado, memória de curto prazo, rascunhos e logs)
+    max_iteracoes_agente: int = 5
+    memoria_janela_agente: int = 12
 
     # Ollama. O padrão do Ollama para a janela de contexto é baixo (2048 a 4096 tokens) e, quando o
     # prompt estoura, o início (o prompt do sistema) é cortado. O Llama 3 suporta até 8192.
@@ -100,12 +109,26 @@ class Config:
     def chats_db(self) -> Path:
         return self.data_dir / "chats.db"
 
+    @property
+    def logs_dir(self) -> Path:
+        return self.data_dir / "logs"
+
+    @property
+    def rascunhos_dir(self) -> Path:
+        return self.data_dir / "rascunhos"
+
+    @property
+    def trace_log_path(self) -> Path:
+        return self.logs_dir / "trajetoria.jsonl"
+
     def temperatura_do_arquetipo(self, arquetipo: str) -> float:
         return self.temperatura_arquetipos.get(arquetipo, self.temperatura_arquetipo_padrao)
 
     def garantir_pastas(self) -> None:
-        """Cria a pasta de dados e a pasta dos livros, se ainda não existirem."""
+        """Cria as pastas de dados, livros, logs e rascunhos, se ainda não existirem."""
         self.rulebooks_dir.mkdir(parents=True, exist_ok=True)
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+        self.rascunhos_dir.mkdir(parents=True, exist_ok=True)
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -116,6 +139,8 @@ class Config:
             ollama_model=os.getenv("OLLAMA_MODEL") or "llama3",
             ollama_num_ctx=_inteiro_do_ambiente("OLLAMA_NUM_CTX", 8192),
             relevancia_minima=_decimal_do_ambiente("RPG_RELEVANCIA_MINIMA", 0.30),
+            max_iteracoes_agente=_inteiro_do_ambiente("TOMO_MAX_ITERACOES", 5),
+            memoria_janela_agente=_inteiro_do_ambiente("TOMO_MEMORIA_JANELA", 12),
         )
 
 

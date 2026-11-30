@@ -1,6 +1,6 @@
 """
-Modelos do núcleo
------------------
+Modelos do núcleo (Tomo AI)
+---------------------------
 Um chat guarda o modo escolhido na primeira mensagem, o estado da sessão (cenário, ficha, estado de
 combate, perfil do jogador...) e a lista de mensagens, tudo persistido no banco.
 """
@@ -40,10 +40,19 @@ class Chat:
     criado_em: datetime
     atualizado_em: datetime
 
+    def tem_estado(self, chave: str) -> bool:
+        """Indica se a chave existe e tem valor não vazio no estado da sessão."""
+        valor = self.estado.get(chave)
+        if valor is None:
+            return False
+        if isinstance(valor, str):
+            return bool(valor.strip())
+        return True
+
 
 @dataclass(frozen=True)
 class MensagemChat:
-    """Uma mensagem salva. `extras` guarda fontes, métricas e o estado de combate de cada resposta."""
+    """Uma mensagem salva. `extras` guarda fontes, métricas, estado de combate e trajetória."""
 
     id: int
     chat_id: int
@@ -53,6 +62,15 @@ class MensagemChat:
     tipo: str = TIPO_FALA
     extras: Dict[str, Any] = field(default_factory=dict)
     criado_em: datetime = field(default_factory=datetime.now)
+
+    @property
+    def trajetoria(self) -> Optional[str]:
+        valor = self.extras.get("trajetoria")
+        return str(valor) if valor else None
+
+    @property
+    def aguardando_confirmacao(self) -> bool:
+        return bool(self.extras.get("aguardando_confirmacao", False))
 
 
 def titulo_valido(titulo: str, limite: int = LIMITE_TITULO) -> str:
@@ -69,4 +87,3 @@ def gerar_titulo(texto: str, limite: int = LIMITE_TITULO) -> str:
         return titulo_valido(texto, limite)
     except ValueError:
         return TITULO_PADRAO
-    

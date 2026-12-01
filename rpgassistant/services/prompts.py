@@ -1,6 +1,6 @@
 """
-Módulo de Templates de Prompts
-------------------------------
+Módulo de Templates de Prompts (Tomo AI)
+---------------------------------------
 Centraliza todos os prompts do sistema, um por modo de uso do assistente:
 
 - LIVROS_PROMPT   -> Assistente: responde só com o conteúdo dos livros
@@ -13,13 +13,17 @@ Cada template usa str.format(). Por isso, NUNCA escreva chaves literais { } dent
 prompt (exemplos em JSON, por exemplo): use {{ e }} para exibir chaves de verdade.
 """
 
+from __future__ import annotations
+
+from typing import Any, Dict
+
 # ==========================================
 # ASSISTENTE "SÓ OS LIVROS"
 # Placeholders: {context}
 # Se o contexto não trouxer a resposta, o modelo escreve apenas NAO_ENCONTRADO
 # (veja rpgassistant/core/policy.py: SENTINELA).
 # ==========================================
-LIVROS_PROMPT = """Você é um assistente de RPG de mesa que responde SOMENTE com base nos livros de regras e lore fornecidos em <contexto>. Seu foco é Dungeons & Dragons 5e (edições 2024/2025 e suplementos oficiais).
+LIVROS_PROMPT: str = """Você é um assistente de RPG de mesa que responde SOMENTE com base nos livros de regras e lore fornecidos em <contexto>. Seu foco é Dungeons & Dragons 5e (edições 2024/2025 e suplementos oficiais).
 
 REGRAS
 1. Responda sempre em Português do Brasil, mesmo que os trechos estejam em inglês.
@@ -40,7 +44,7 @@ REGRAS
 # IA COMO MESTRE
 # Placeholders: {scenario}, {character}, {estado}, {dados}, {context}
 # ==========================================
-MASTER_PROMPT = """Você é um Mestre de RPG (Dungeon Master) experiente, narrativo, justo e didático, conduzindo uma aventura solo de D&D 5e (edições 2024/2025) para um único jogador.
+MASTER_PROMPT: str = """Você é um Mestre de RPG (Dungeon Master) experiente, narrativo, justo e didático, conduzindo uma aventura solo de D&D 5e (edições 2024/2025) para um único jogador.
 
 <sessao>
 Cenário: {scenario}
@@ -81,7 +85,7 @@ Coloque um item para cada combatente em pé. Quando o combate terminar, escreva 
 # Mestre descreveu (sem metagame). {archetype} recebe o bloco do perfil escolhido
 # (ver ARCHETYPES) e {dados} recebe a bandeja sorteada em Python (rpgassistant/services/dados.py).
 # ==========================================
-PLAYER_PROMPT = """Você é um jogador de RPG de mesa em D&D 5e, interpretando um único personagem. O usuário é o Mestre.
+PLAYER_PROMPT: str = """Você é um jogador de RPG de mesa em D&D 5e, interpretando um único personagem. O usuário é o Mestre.
 
 <personagem>
 {character}
@@ -111,7 +115,7 @@ Exemplo de resposta correta (o Mestre descreveu uma taverna barulhenta e um home
 [Fala]: "Mestre, posso fazer um teste de Percepção para tentar notar algo nas roupas dele?\""""
 
 # Blocos de perfil do Jogador IA (UC07). A chave é o nome exibido ao usuário.
-ARCHETYPES = {
+ARCHETYPES: Dict[str, str] = {
     "Iniciante": (
         "Você tem pouca experiência com as regras. Quando não souber qual dado rolar ou como uma "
         "magia ou habilidade funciona, faça uma pergunta curta ao Mestre. Reaja com entusiasmo às "
@@ -134,7 +138,7 @@ ARCHETYPES = {
 # FEEDBACK PEDAGÓGICO (UC09)
 # Placeholders: {history}
 # ==========================================
-FEEDBACK_PROMPT = """Você é um Mentor de RPG experiente, focado em formar novos Mestres de jogo (Dungeon Masters). Saia totalmente da interpretação de personagem.
+FEEDBACK_PROMPT: str = """Você é um Mentor de RPG experiente, focado em formar novos Mestres de jogo (Dungeon Masters). Saia totalmente da interpretação de personagem.
 
 Abaixo está o histórico de uma sessão em que o usuário atuou como Mestre e você atuou como um jogador. Analise como ele conduziu a mesa e dê um feedback construtivo, empático e didático.
 
@@ -150,12 +154,11 @@ Escreva em Português do Brasil, dividido obrigatoriamente em 3 partes:
 Baseie-se somente no que aparece no histórico e cite trechos ou momentos concretos quando puder. Mantenha um tom encorajador."""
 
 
-
 # ==========================================
 # REESCRITA DA PERGUNTA PARA A BUSCA
 # Placeholders: {history}, {question}
 # ==========================================
-REWRITE_PROMPT = """Reescreva a última pergunta do usuário como uma pergunta completa e autônoma, que possa ser entendida sem a conversa anterior. Use o histórico apenas para resolver referências como "isso", "ele" ou "e se...".
+REWRITE_PROMPT: str = """Reescreva a última pergunta do usuário como uma pergunta completa e autônoma, que possa ser entendida sem a conversa anterior. Use o histórico apenas para resolver referências como "isso", "ele" ou "e se...".
 
 Regras: mantenha o idioma português; não responda à pergunta; não explique nada; devolva apenas a pergunta reescrita, em uma única linha. Se a pergunta já for autônoma, devolva-a sem mudanças.
 
@@ -166,3 +169,12 @@ Regras: mantenha o idioma português; não responda à pergunta; não explique n
 Última pergunta: {question}
 
 Pergunta reescrita:"""
+
+
+def renderizar_prompt(template: str, **valores: Any) -> str:
+    """
+    Formata um template de prompt convertendo valores para string com segurança,
+    preservando todos os placeholders esperados em cada template.
+    """
+    parametros = {chave: ("" if valor is None else str(valor)) for chave, valor in valores.items()}
+    return template.format(**parametros)

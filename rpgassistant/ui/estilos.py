@@ -1,6 +1,45 @@
-"""Tema escuro da janela (QSS, o CSS do Qt)."""
+"""Tema escuro da janela do Tomo AI (QSS, o CSS do Qt)."""
 
-TEMA_ESCURO = """
+from __future__ import annotations
+
+from typing import Dict
+
+PALETA_TOMO_AI: Dict[str, str] = {
+    "fundo_base": "#121419",
+    "fundo_superficie": "#171a21",
+    "fundo_elevado": "#1c2029",
+    "fundo_selo": "#1e232e",
+    "fundo_divisor": "#20242e",
+    "borda_sutil": "#232834",
+    "borda_padrao": "#2b3140",
+    "borda_foco": "#4c6ef5",
+    "texto_principal": "#e4e7ec",
+    "texto_destaque": "#f0f2f5",
+    "texto_secundario": "#a3aec4",
+    "texto_apagado": "#7c8599",
+    "texto_desabilitado": "#5c6375",
+    "autor_destaque": "#96a7d6",
+    "acento_primario": "#364fc7",
+    "acento_hover": "#4263eb",
+    "selecao_fundo": "#252d42",
+    "bolha_usuario_bg": "#243354",
+    "bolha_usuario_borda": "#354a78",
+    "bolha_assistente_bg": "#1b1f29",
+    "bolha_assistente_borda": "#282e3c",
+    "bolha_aviso_bg": "#171a22",
+    "bolha_aviso_borda": "#2e3545",
+    "bolha_ajuda_bg": "#182330",
+    "bolha_ajuda_borda": "#293e57",
+    "bolha_feedback_bg": "#211e33",
+    "bolha_feedback_borda": "#453c78",
+    "bolha_recusa_bg": "#261d22",
+    "bolha_recusa_borda": "#54323e",
+    "bolha_erro_bg": "#2b191c",
+    "bolha_erro_borda": "#782e36",
+}
+
+TEMA_ESCURO: str = """
+/* Base e divisores — Tomo AI */
 QWidget {
     background-color: #121419;
     color: #e4e7ec;
@@ -14,6 +53,7 @@ QSplitter::handle {
     width: 1px;
 }
 
+/* Cabeçalhos e selos */
 QLabel#secao {
     color: #7c8599;
     font-size: 11px;
@@ -36,6 +76,7 @@ QLabel#selo {
     font-weight: 600;
 }
 
+/* Lista lateral de conversas */
 QListWidget {
     background-color: #171a21;
     border: none;
@@ -56,6 +97,7 @@ QListWidget::item:hover:!selected {
     background-color: #1d212b;
 }
 
+/* Botões */
 QPushButton {
     background-color: #222734;
     color: #e4e7ec;
@@ -96,6 +138,7 @@ QPushButton#enviar:hover {
     background-color: #4263eb;
 }
 
+/* Painéis e campos de entrada */
 QFrame#painel {
     background-color: #171a21;
     border: 1px solid #232834;
@@ -122,6 +165,7 @@ QComboBox QAbstractItemView {
     selection-color: #ffffff;
 }
 
+/* Área de rolagem e barra vertical */
 QScrollArea {
     background-color: transparent;
     border: none;
@@ -143,6 +187,7 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height: 0;
 }
 
+/* Bolhas de mensagem por estilo */
 QFrame#bolha {
     border-radius: 10px;
 }
@@ -175,6 +220,7 @@ QFrame#bolha[estilo="erro"] {
     border: 1px solid #782e36;
 }
 
+/* Conteúdo interno das bolhas */
 QLabel#autor {
     color: #96a7d6;
     font-weight: 600;
@@ -191,6 +237,7 @@ QLabel#rodape {
     background: transparent;
 }
 
+/* Menus e barra de status */
 QMenu {
     background-color: #1c2029;
     color: #e4e7ec;
@@ -214,3 +261,11 @@ QStatusBar {
     border-top: 1px solid #1d212b;
 }
 """
+
+
+def obter_tema(nome: str = "escuro") -> str:
+    """Retorna a folha de estilos QSS correspondente ao tema solicitado."""
+    chave = (nome or "escuro").strip().lower()
+    if chave in {"escuro", "dark", "tomo_ai"}:
+        return TEMA_ESCURO
+    return TEMA_ESCURO

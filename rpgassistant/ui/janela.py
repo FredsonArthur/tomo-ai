@@ -1,6 +1,6 @@
 """
-Janela principal
-----------------
+Janela principal (Tomo AI)
+----------------------------
 Lista de chats à esquerda e a conversa à direita. Toda a lógica (modo, histórico, respostas, salvamento)
 está no ControladorDeChat; esta janela só mostra o que ele devolve e roda o modelo fora da thread da tela.
 
@@ -14,18 +14,36 @@ Ao fechar a janela, `closeEvent` encerra as threads com cuidado (veja o comentá
 from __future__ import annotations
 
 import logging
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
-    QMenu, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
 )
 
 from rpgassistant import config
 from rpgassistant.core.controller import (
-    ARQUETIPO, ARQUETIPO_TEXTO, FASE_CONFIGURAR, NOME, ControladorDeChat, Turno,
+    ARQUETIPO,
+    ARQUETIPO_TEXTO,
+    FASE_CONFIGURAR,
+    NOME,
+    ControladorDeChat,
+    Turno,
 )
 from rpgassistant.core.models import Chat, MensagemChat
 from rpgassistant.core.modos import MODO_JOGADOR, MODO_MESTRE
@@ -40,38 +58,40 @@ from rpgassistant.ui.workers import OllamaThread, TurnoThread
 logger = logging.getLogger(__name__)
 
 # Prazos (em milissegundos) usados ao fechar a janela.
-ESPERA_TURNO_MS = 10000          # quanto esperar um turno em andamento terminar de forma limpa
-ESPERA_OLLAMA_MS = 2000          # quanto esperar a thread que sobe o Ollama
-ESPERA_APOS_TERMINAR_MS = 1000   # quanto esperar uma thread depois de encerrada à força
+ESPERA_TURNO_MS: int = 10000          # quanto esperar um turno em andamento terminar de forma limpa
+ESPERA_OLLAMA_MS: int = 2000          # quanto esperar a thread que sobe o Ollama
+ESPERA_APOS_TERMINAR_MS: int = 1000   # quanto esperar uma thread depois de encerrada à força
 
 
 class JanelaPrincipal(QMainWindow):
-    """Janela do app: cuida só da tela e delega toda a lógica ao ControladorDeChat."""
+    """Janela do Tomo AI: cuida só da tela e delega toda a lógica ao ControladorDeChat."""
 
     def __init__(self, controlador: ControladorDeChat, iniciar_ollama: bool = True) -> None:
         super().__init__()
-        self.ctrl = controlador
+        self.ctrl: ControladorDeChat = controlador
         self.chats = controlador.chats
 
-        self._ocupado = False
+        self._ocupado: bool = False
         self._threads: List[TurnoThread] = []        # guarda as threads até terminarem de verdade
         self._thread_atual: Optional[TurnoThread] = None
         self._ollama_thread: Optional[OllamaThread] = None
         self._bolha_stream: Optional[BolhaMensagem] = None
-        self._estilo_stream = ap.ESTILO_ASSISTENTE
-        self._autor_stream = ""
-        self._texto_a_restaurar = ""                 # a mensagem volta para a caixa se o turno falhar ou for parado
+        self._estilo_stream: str = ap.ESTILO_ASSISTENTE
+        self._autor_stream: str = ""
+        self._texto_a_restaurar: str = ""                 # a mensagem volta para a caixa se o turno falhar ou for parado
         self._pendentes: List[MensagemChat] = []     # mensagens salvas do turno em andamento que o modelo ainda não respondeu
-        self._abrir_config_ao_fim = False
-        self._atualizando_painel = False
-        self._encerrando = False
+        self._abrir_config_ao_fim: bool = False
+        self._atualizando_painel: bool = False
+        self._encerrando: bool = False
 
-        self.setWindowTitle("RPG AI Assistant")
+        self.setWindowTitle("Tomo AI")
         self.resize(1120, 740)
         self.setStyleSheet(TEMA_ESCURO)
         self._montar_interface()
         self._montar_atalhos()
-        self.statusBar().showMessage(f"Modelo local: {config.settings.ollama_model}  ·  funciona sem internet")
+        self.statusBar().showMessage(
+            f"Tomo AI  ·  Modelo local: {config.settings.ollama_model}  ·  funciona sem internet"
+        )
 
         self._abrir_chat_inicial()
         if iniciar_ollama:
@@ -85,7 +105,7 @@ class JanelaPrincipal(QMainWindow):
 
     def _montar_interface(self) -> None:
         """Divide a janela em duas partes: a lista de chats (esquerda) e a conversa (direita)."""
-        divisor = QSplitter(Qt.Orientation.Horizontal)
+        divisor = QSplitter(Qt.Orientation.Horizontal, self)
         divisor.addWidget(self._montar_lateral())
         divisor.addWidget(self._montar_conversa())
         divisor.setChildrenCollapsible(False)
@@ -96,18 +116,19 @@ class JanelaPrincipal(QMainWindow):
 
     def _montar_lateral(self) -> QWidget:
         """Parte esquerda: o botão de novo chat e a lista de conversas."""
-        lateral = QWidget()
+        lateral = QWidget(self)
         lateral.setMinimumWidth(245)
         layout = QVBoxLayout(lateral)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
 
-        secao = QLabel("CONVERSAS")
+        secao = QLabel("CONVERSAS", lateral)
         secao.setObjectName("secao")
-        self.btn_novo = QPushButton("＋  Novo chat")
+        self.btn_novo = QPushButton("＋  Novo chat", lateral)
         self.btn_novo.setObjectName("novo")
         self.btn_novo.clicked.connect(self._novo_chat)
-        self.lista = QListWidget()
+
+        self.lista = QListWidget(lateral)
         self.lista.currentRowChanged.connect(self._ao_mudar_linha)
         self.lista.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.lista.customContextMenuRequested.connect(self._menu_da_lista)
@@ -119,44 +140,48 @@ class JanelaPrincipal(QMainWindow):
 
     def _montar_conversa(self) -> QWidget:
         """Parte direita: cabeçalho, painel da sessão, área de mensagens e caixa de entrada."""
-        conversa = QWidget()
+        conversa = QWidget(self)
         layout = QVBoxLayout(conversa)
         layout.setContentsMargins(18, 14, 18, 14)
         layout.setSpacing(10)
 
         cabecalho = QHBoxLayout()
         cabecalho.setSpacing(10)
-        self.titulo = QLabel("")
+        self.titulo = QLabel("", conversa)
         self.titulo.setObjectName("titulo")
-        self.selo = QLabel("")
+        self.selo = QLabel("", conversa)
         self.selo.setObjectName("selo")
         cabecalho.addWidget(self.titulo, 1)
         cabecalho.addWidget(self.selo)
 
         # painel da sessão: resumo da aventura/personagem e controles de cada modo
-        self.painel = QFrame()
+        self.painel = QFrame(conversa)
         self.painel.setObjectName("painel")
         painel_layout = QVBoxLayout(self.painel)
         painel_layout.setContentsMargins(14, 10, 14, 10)
         painel_layout.setSpacing(8)
-        self.lbl_sessao = QLabel("")
+        self.lbl_sessao = QLabel("", self.painel)
         self.lbl_sessao.setWordWrap(True)
-        self.btn_config = QPushButton("⚙️  Configurar")
+        self.btn_config = QPushButton("⚙️  Configurar", self.painel)
         self.btn_config.clicked.connect(self._configurar)
 
-        self.controles_jogador = QWidget()
+        self.controles_jogador = QWidget(self.painel)
         controles = QHBoxLayout(self.controles_jogador)
         controles.setContentsMargins(0, 0, 0, 0)
         controles.setSpacing(8)
-        self.combo_perfil = QComboBox()
-        self.combo_perfil.addItems(ARQUETIPOS_DISPONIVEIS)
+        self.combo_perfil = QComboBox(self.controles_jogador)
+        perfis = list(ARQUETIPOS_DISPONIVEIS) if ARQUETIPOS_DISPONIVEIS else ["Personalizado"]
+        self.combo_perfil.addItems(perfis)
         self.combo_perfil.currentTextChanged.connect(lambda _texto: self._ao_trocar_perfil())
-        self.edit_perfil = QLineEdit()
+
+        self.edit_perfil = QLineEdit(self.controles_jogador)
         self.edit_perfil.setPlaceholderText("Descreva o perfil personalizado")
         self.edit_perfil.editingFinished.connect(self._ao_trocar_perfil)
-        self.btn_feedback = QPushButton("📝  Gerar feedback")
+
+        self.btn_feedback = QPushButton("📝  Gerar feedback", self.controles_jogador)
         self.btn_feedback.clicked.connect(self._pedir_feedback)
-        controles.addWidget(QLabel("Perfil:"))
+
+        controles.addWidget(QLabel("Perfil:", self.controles_jogador))
         controles.addWidget(self.combo_perfil)
         controles.addWidget(self.edit_perfil, 1)
         controles.addWidget(self.btn_feedback)
@@ -165,13 +190,13 @@ class JanelaPrincipal(QMainWindow):
         painel_layout.addWidget(self.btn_config)
         painel_layout.addWidget(self.controles_jogador)
 
-        self.area = AreaConversa()
+        self.area = AreaConversa(conversa)
 
         entrada = QHBoxLayout()
         entrada.setSpacing(10)
-        self.entrada = CaixaDeEntrada()
+        self.entrada = CaixaDeEntrada(conversa)
         self.entrada.enviar.connect(self._enviar_do_teclado)
-        self.btn_enviar = QPushButton("Enviar")
+        self.btn_enviar = QPushButton("Enviar", conversa)
         self.btn_enviar.setObjectName("enviar")
         self.btn_enviar.clicked.connect(self._enviar_ou_parar)
         entrada.addWidget(self.entrada, 1)
@@ -198,7 +223,7 @@ class JanelaPrincipal(QMainWindow):
     def _recarregar_lista(self) -> None:
         """Refaz a lista lateral a partir do banco e seleciona o chat atual, sem disparar o sinal de troca."""
         atual = self.chats.chat_atual
-        selecionado = None
+        selecionado: Optional[QListWidgetItem] = None
         self.lista.blockSignals(True)
         self.lista.clear()
         for chat in self.chats.listar():
@@ -222,7 +247,7 @@ class JanelaPrincipal(QMainWindow):
             pass  # o chat sumiu; _renderizar_chat mostra o chat atual que sobrou
         self._renderizar_chat()
 
-    def _menu_da_lista(self, posicao) -> None:
+    def _menu_da_lista(self, posicao: QPoint) -> None:
         """Menu do botão direito na lista: renomear ou excluir o chat sob o cursor."""
         item = self.lista.itemAt(posicao)
         if item is None or self._ocupado:
@@ -251,13 +276,19 @@ class JanelaPrincipal(QMainWindow):
         chat = self.chats.chat_atual
         if chat is None or self._ocupado:
             return
-        texto, confirmou = QInputDialog.getText(self, "Renomear chat", "Novo título:", QLineEdit.EchoMode.Normal, chat.titulo)
+        texto, confirmou = QInputDialog.getText(
+            self,
+            "Renomear chat",
+            "Novo título:",
+            QLineEdit.EchoMode.Normal,
+            chat.titulo,
+        )
         if not confirmou:
             return
         try:
             self.chats.renomear(chat.id, texto)
-        except ValueError as e:  # título vazio
-            QMessageBox.warning(self, "Renomear chat", str(e))
+        except ValueError as exc:
+            QMessageBox.warning(self, "Renomear chat", str(exc))
             return
         self._renderizar_chat()
 
@@ -267,8 +298,11 @@ class JanelaPrincipal(QMainWindow):
         if chat is None or self._ocupado:
             return
         resposta = QMessageBox.question(
-            self, "Excluir chat", f"Excluir “{chat.titulo}” e todas as suas mensagens?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+            self,
+            "Excluir chat",
+            f"Excluir “{chat.titulo}” e todas as suas mensagens?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
         if resposta != QMessageBox.StandardButton.Yes:
             return
@@ -318,8 +352,9 @@ class JanelaPrincipal(QMainWindow):
         if jogando:
             # Ao preencher os controles, o sinal de troca de perfil não pode agir como se fosse o usuário.
             self._atualizando_painel = True
-            self.combo_perfil.setCurrentText(chat.estado.get(ARQUETIPO, ARQUETIPOS_DISPONIVEIS[0]))
-            self.edit_perfil.setText(chat.estado.get(ARQUETIPO_TEXTO, ""))
+            perfil_padrao = ARQUETIPOS_DISPONIVEIS[0] if ARQUETIPOS_DISPONIVEIS else "Personalizado"
+            self.combo_perfil.setCurrentText(str(chat.estado.get(ARQUETIPO, perfil_padrao)))
+            self.edit_perfil.setText(str(chat.estado.get(ARQUETIPO_TEXTO, "")))
             self.edit_perfil.setEnabled(self.combo_perfil.currentText() == "Personalizado")
             self._atualizando_painel = False
         self.painel.setVisible(bool(linhas) or configurar or jogando)
@@ -351,8 +386,12 @@ class JanelaPrincipal(QMainWindow):
         nome = chat.estado.get(NOME)
         self._texto_a_restaurar = texto
         self.entrada.clear()
-        self._iniciar_turno(lambda: self.ctrl.enviar(chat.id, texto), ap.autor_da_ia(chat.modo, nome),
-                            ap.ESTILO_ASSISTENTE, abrir_config_ao_fim=True)
+        self._iniciar_turno(
+            lambda: self.ctrl.enviar(chat.id, texto),
+            ap.autor_da_ia(chat.modo, nome),
+            ap.ESTILO_ASSISTENTE,
+            abrir_config_ao_fim=True,
+        )
 
     def _parar(self) -> None:
         """Pede à thread atual que interrompa a resposta; o botão mostra "Parando…" até ela terminar."""
@@ -361,7 +400,13 @@ class JanelaPrincipal(QMainWindow):
             self.btn_enviar.setEnabled(False)
             self.btn_enviar.setText("Parando…")
 
-    def _iniciar_turno(self, acao: Callable[[], Turno], autor: str, estilo: str, abrir_config_ao_fim: bool = False) -> None:
+    def _iniciar_turno(
+        self,
+        acao: Callable[[], Turno],
+        autor: str,
+        estilo: str,
+        abrir_config_ao_fim: bool = False,
+    ) -> None:
         """
         Cria a TurnoThread, liga os sinais dela aos métodos da janela e a inicia.
         `autor` e `estilo` descrevem a bolha onde a resposta vai aparecendo.
@@ -378,7 +423,7 @@ class JanelaPrincipal(QMainWindow):
         thread.concluido.connect(self._ao_concluir)
         thread.falhou.connect(self._ao_falhar)
         thread.cancelado.connect(self._ao_cancelar)
-        thread.finished.connect(lambda t=thread: self._thread_terminou(t))
+        thread.finished.connect(lambda _checked=False, t=thread: self._thread_terminou(t))
         self._threads.append(thread)
         self._thread_atual = thread
         thread.start()
@@ -400,7 +445,7 @@ class JanelaPrincipal(QMainWindow):
         for controle in (self.lista, self.btn_novo, self.painel):
             controle.setEnabled(not ocupado)
 
-    def _ao_salvar(self, salvas: list, precisa_modelo: bool) -> None:
+    def _ao_salvar(self, salvas: List[MensagemChat], precisa_modelo: bool) -> None:
         """O controlador já gravou estas mensagens: mostra-as e, se o modelo vai responder, abre a bolha da resposta."""
         if self._encerrando:
             return
@@ -423,7 +468,7 @@ class JanelaPrincipal(QMainWindow):
             self._bolha_stream.definir_texto(f"{texto} ▌" if texto else "…")
             self.area.rolar_para_o_fim()
 
-    def _ao_concluir(self, _resposta) -> None:
+    def _ao_concluir(self, _resposta: Any) -> None:
         """O turno terminou bem: libera a tela, redesenha o chat e abre a configuração, se for o caso."""
         if self._encerrando:
             return
@@ -467,7 +512,11 @@ class JanelaPrincipal(QMainWindow):
                 return
             cenario, ficha = dialogo.valores()
             self._texto_a_restaurar = ""
-            self._iniciar_turno(lambda: self.ctrl.configurar_mestre(chat.id, cenario, ficha), "🗺️ Mestre", ap.ESTILO_ASSISTENTE)
+            self._iniciar_turno(
+                lambda: self.ctrl.configurar_mestre(chat.id, cenario, ficha),
+                "🗺️ Mestre",
+                ap.ESTILO_ASSISTENTE,
+            )
         elif chat.modo == MODO_JOGADOR:
             dialogo = DialogoJogador(self)
             if not dialogo.exec():
@@ -476,8 +525,8 @@ class JanelaPrincipal(QMainWindow):
             try:
                 # A saudação do jogador não usa o modelo, então não precisa de thread.
                 self.ctrl.configurar_jogador(chat.id, nome, ficha, perfil, texto_perfil)
-            except ValueError as e:
-                QMessageBox.warning(self, "Novo personagem", str(e))
+            except ValueError as exc:
+                QMessageBox.warning(self, "Novo personagem", str(exc))
                 return
             self._renderizar_chat()
 
@@ -492,8 +541,8 @@ class JanelaPrincipal(QMainWindow):
             return  # nada mudou (por exemplo, o campo perdeu o foco sem ser editado)
         try:
             self.ctrl.trocar_arquetipo(chat.id, perfil, self.edit_perfil.text().strip())
-        except ValueError as e:
-            QMessageBox.warning(self, "Perfil de jogador", str(e))
+        except ValueError as exc:
+            QMessageBox.warning(self, "Perfil de jogador", str(exc))
             return
         self._renderizar_chat()
 
@@ -515,17 +564,21 @@ class JanelaPrincipal(QMainWindow):
     def _ao_ollama_pronto(self, ativo: bool) -> None:
         """Atualiza a barra de status com o resultado da verificação do Ollama."""
         if ativo:
-            self.statusBar().showMessage(f"Ollama pronto  ·  modelo local: {config.settings.ollama_model}  ·  funciona sem internet")
+            self.statusBar().showMessage(
+                f"Ollama pronto  ·  modelo local: {config.settings.ollama_model}  ·  funciona sem internet"
+            )
         else:
             self.statusBar().showMessage("O Ollama não está rodando. Inicie-o com: ollama serve")
 
     def _confirmar_fechar(self) -> bool:
         """Pergunta se o usuário quer mesmo fechar o app enquanto a IA ainda está respondendo."""
         resposta = QMessageBox.question(
-            self, "Fechar o app",
+            self,
+            "Fechar o app",
             "A IA ainda está respondendo. Se você fechar agora, a resposta será interrompida e a sua última "
             "mensagem não será salva.\n\nFechar mesmo assim?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
         return resposta == QMessageBox.StandardButton.Yes
 
@@ -551,7 +604,7 @@ class JanelaPrincipal(QMainWindow):
         2. Se a thread continua presa, é porque o modelo ainda não devolveu o primeiro pedaço de texto
            (por exemplo, está carregando ou lendo o prompt) e não há como interromper a espera. Nesse caso,
            desfaz a pergunta pendente e só então encerra a thread à força. A ordem importa: o desfazer usa
-           o banco, e a thread presa está esperando o modelo, sem usar o banco.   # ← mudou
+           o banco, e a thread presa está esperando o modelo, sem usar o banco.
         3. A thread do Ollama não guarda nada, então, se passar do prazo, é encerrada sem mais cuidados.
         """
         pendentes_descartados = False
@@ -570,7 +623,7 @@ class JanelaPrincipal(QMainWindow):
             self._ollama_thread.terminate()
             self._ollama_thread.wait(ESPERA_APOS_TERMINAR_MS)
 
-    def closeEvent(self, evento) -> None:
+    def closeEvent(self, evento: QCloseEvent) -> None:
         """
         Fecha o app com segurança. Se a IA está respondendo, pergunta antes; "Não" cancela o fechamento.
         Depois encerra as threads (veja `_encerrar_threads`) e só então fecha o banco, porque uma thread

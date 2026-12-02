@@ -11,74 +11,95 @@ quebrar sem querer:
    numa versão futura, a base é tratada como L2, que é como o app sempre a cria.
 """
 
-import tempfile
+from __future__ import annotations
+
 import threading
 import time
 import types
 import unittest
 from pathlib import Path
+from typing import Any, Dict, List, Tuple
 from unittest import mock
 
 from rpgassistant.services import rag
 from rpgassistant.storage.database import Database
 from tests.helpers import BaseTeste
 
-INSERIR = "INSERT INTO chats (titulo, criado_em, atualizado_em) VALUES (?, 'x', 'x')"
-
-
-class DoisEscritoresTest(unittest.TestCase):
-    def test_o_segundo_escritor_espera_o_primeiro_terminar(self):
-        with tempfile.TemporaryDirectory() as pasta:
-            caminho = Path(pasta) / "chats.db"
-            primeiro, segundo = Database(caminho), Database(caminho)  # como dois processos no mesmo arquivo
-            try:
-                segurando = threading.Event()
-
-                def segurar():
-                    with primeiro.transaction():
-                        primeiro.executar(INSERIR, ("do primeiro",))
-                        segurando.set()
-                        time.sleep(1.0)  # mantém o banco bloqueado por um instante
-
-                thread = threading.Thread(target=segurar)
-                thread.start()
-                segurando.wait()
-                # Não pode levantar "database is locked": a gravação espera a transação do primeiro acabar.
-                segundo.executar(INSERIR, ("do segundo",))
-                thread.join()
-                self.assertEqual(segundo.valor("SELECT COUNT(*) FROM chats"), 2)
-            finally:
-                primeiro.fechar()
-                segundo.fechar()
+INSERIR: str = "INSERT INTO chats (titulo, criado_em, atualizado_em) VALUES (?, 'x', 'x')"
+Metadados = Dict[str, Any]
 
 
 class Doc:
     """Trecho de livro de mentira: só o que a busca lê."""
 
-    def __init__(self, page_content, metadata):
-        self.page_content, self.metadata = page_content, metadata
+    page_content: str
+    metadata: Metadados
+
+    def __init__(self, page_content: str, metadata: Metadados) -> None:
+        self.page_content = page_content
+        self.metadata = metadata
 
 
 class BancoSemColecao:
     """Base vetorial sem o atributo privado `_collection`, como num Chroma que o tenha renomeado."""
 
-    def similarity_search_with_score(self, query, k):
+    def similarity_search_with_score(self, _query: str, _k: int) -> List[Tuple[Doc, float]]:
         return [(Doc("A", {"source": "/x/rulebooks/core/PHB.md"}), 0.6)]
 
 
+class DoisEscritoresTest(BaseTeste):
+    """Testes de concorrência de escrita no mesmo arquivo SQLite de chats."""
+
+    def test_o_segundo_escritor_espera_o_primeiro_terminar(self) -> None:
+        caminho = self.pasta / "chats.db"
+        primeiro = Database(caminho)
+        segundo = Database(caminho)
+        self.addCleanup(primeiro.fechar)
+        self.addCleanup(segundo.fechar)
+
+        segurando = threading.Event()
+        erro_thread: List[BaseException] = []
+
+        def segurar() -> None:
+            try:
+                with primeiro.transaction():
+                    primeiro.executar(INSERIR, ("do primeiro",))
+                    segurando.set()
+                    time.sleep(1.0)  # mantém o banco bloqueado por um instante
+            except BaseException as exc:
+                erro_thread.append(exc)
+                segurando.set()
+
+        thread = threading.Thread(target=segurar)
+        self.addCleanup(lambda: thread.join(timeout=5.0))
+        thread.start()
+        segurando.wait(timeout=5.0)
+        assert not erro_thread, f"Falha na thread de escrita: {erro_thread[0]!r}"
+
+        # Não pode levantar "database is locked": a gravação espera a transação do primeiro acabar.
+        segundo.executar(INSERIR, ("do segundo",))
+        thread.join(timeout=5.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(segundo.valor("SELECT COUNT(*) FROM chats"), 2)
+
+
 class EspacoDaBaseTest(BaseTeste):
-    def test_sem_o_atributo_privado_a_base_e_tratada_como_l2(self):
+    """Testes de resiliência na detecção do espaço de distância e cálculo de similaridade."""
+
+    def test_sem_o_atributo_privado_a_base_e_tratada_como_l2(self) -> None:
         self.assertEqual(rag._espaco_da_base(BancoSemColecao()), "l2")
 
-    def test_metadado_ausente_tambem_e_l2(self):
+    def test_metadado_ausente_tambem_e_l2(self) -> None:
         base = types.SimpleNamespace(_collection=types.SimpleNamespace(metadata=None))
         self.assertEqual(rag._espaco_da_base(base), "l2")
 
-    def test_metadado_de_cosseno_e_respeitado(self):
-        base = types.SimpleNamespace(_collection=types.SimpleNamespace(metadata={"hnsw:space": "cosine"}))
+    def test_metadado_de_cosseno_e_respeitado(self) -> None:
+        base = types.SimpleNamespace(
+            _collection=types.SimpleNamespace(metadata={"hnsw:space": "cosine"})
+        )
         self.assertEqual(rag._espaco_da_base(base), "cosine")
 
-    def test_a_similaridade_continua_certa_sem_o_atributo_privado(self):
+    def test_a_similaridade_continua_certa_sem_o_atributo_privado(self) -> None:
         with mock.patch.object(rag, "_vector_store", BancoSemColecao()):
             resultado = rag.buscar_contexto("agarrar", k=1)
         self.assertAlmostEqual(resultado.melhor_similaridade, 1 - 0.36 / 2)  # distância 0.6 em L2

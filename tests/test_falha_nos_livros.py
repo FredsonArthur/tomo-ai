@@ -6,9 +6,12 @@ Estes testes conferem que a promessa vale para qualquer falha da busca (Chroma, 
 só para a base ainda não indexada, e que um turno do Mestre não deixa a pergunta do jogador solta no chat.
 """
 
+from __future__ import annotations
+
 import logging
 import types
 import unittest
+from typing import Any, List, Tuple
 from unittest import mock
 
 from rpgassistant.core.chats import GerenciadorDeChats
@@ -23,40 +26,49 @@ class BancoQueFalha:
     """Base vetorial de mentira cuja busca sempre falha, como um Chroma com problema."""
 
     def __init__(self) -> None:
-        self._collection = types.SimpleNamespace(metadata=None)
+        self._collection: Any = types.SimpleNamespace(metadata=None)
 
-    def similarity_search_with_score(self, query, k):
+    def similarity_search_with_score(self, _query: str, _k: int) -> List[Any]:
         raise RuntimeError("erro interno do Chroma")
 
 
 class RecuperarContextoComFalhaTest(BaseTeste):
-    def test_falha_na_busca_nao_levanta_erro(self):
+    """Testes de resiliência na consulta de contexto de regras em `rag`."""
+
+    def test_falha_na_busca_nao_levanta_erro(self) -> None:
         with mock.patch.object(rag, "_vector_store", BancoQueFalha()):
             contexto, fontes = rag.recuperar_contexto("agarrar")
         self.assertIn("não puderam ser consultados", contexto)
         self.assertEqual(fontes, "Nenhuma fonte")
 
-    def test_falha_ao_carregar_a_base_nao_levanta_erro(self):
+    def test_falha_ao_carregar_a_base_nao_levanta_erro(self) -> None:
         """Por exemplo: não foi possível carregar o modelo de embeddings."""
-        with mock.patch.object(rag, "load_vector_store", side_effect=OSError("sem rede para baixar os embeddings")):
+        with mock.patch.object(
+            rag,
+            "load_vector_store",
+            side_effect=OSError("sem rede para baixar os embeddings"),
+        ):
             contexto, fontes = rag.recuperar_contexto("agarrar")
         self.assertIn("não puderam ser consultados", contexto)
         self.assertEqual(fontes, "Nenhuma fonte")
 
-    def test_a_falha_e_registrada_no_log(self):
-        logging.disable(logging.NOTSET)  # tests/__init__.py desliga os logs; aqui eles precisam funcionar
+    def test_a_falha_e_registrada_no_log(self) -> None:
+        logging.disable(logging.NOTSET)
         self.addCleanup(logging.disable, logging.CRITICAL)
-        with mock.patch.object(rag, "_vector_store", BancoQueFalha()), self.assertLogs(rag.logger, "WARNING") as logs:
+        with (
+            mock.patch.object(rag, "_vector_store", BancoQueFalha()),
+            self.assertLogs(rag.logger, "WARNING") as logs,
+        ):
             rag.recuperar_contexto("agarrar")
         self.assertIn("erro interno do Chroma", "\n".join(logs.output))
 
-    def test_base_nao_indexada_continua_com_o_aviso_proprio(self):
-        with mock.patch.object(rag, "_vector_store", None):  # não há pasta vectordb neste teste
+    def test_base_nao_indexada_continua_com_o_aviso_proprio(self) -> None:
+        with mock.patch.object(rag, "_vector_store", None):
             contexto, fontes = rag.recuperar_contexto("agarrar")
         self.assertIn("Base vetorial não inicializada", contexto)
         self.assertEqual(fontes, "Nenhuma fonte")
 
-    def test_buscar_contexto_continua_levantando_o_erro(self):
+    def test_buscar_contexto_continua_levantando_o_erro(self) -> None:
         """Só a versão tolerante engole a falha: o Assistente precisa saber que a busca não funcionou."""
         with mock.patch.object(rag, "_vector_store", BancoQueFalha()):
             with self.assertRaises(RuntimeError):
@@ -64,40 +76,52 @@ class RecuperarContextoComFalhaTest(BaseTeste):
 
 
 class MestreSemOsLivrosTest(BaseTeste):
-    def setUp(self):
+    """Testes do fluxo do modo Mestre quando a consulta aos livros falha durante a aventura."""
+
+    ger: GerenciadorDeChats
+    c: ControladorDeChat
+    falso: OllamaFalso
+    chat_id: int
+
+    def setUp(self) -> None:
         super().setUp()
         self.ger = GerenciadorDeChats(RepositorioChats(Database(":memory:"), agora=RelogioFalso()))
         self.addCleanup(self.ger.fechar)
         self.c = ControladorDeChat(self.ger)
         self.falso = self.usar_ollama(OllamaFalso(responder=modelo))
-        padrao = mock.patch.object(rag, "_vector_store", BancoQueFalha())
-        padrao.start()
-        self.addCleanup(padrao.stop)
-        # Um chat do Mestre já com a aventura em andamento.
+        patch_banco = mock.patch.object(rag, "_vector_store", BancoQueFalha())
+        patch_banco.start()
+        self.addCleanup(patch_banco.stop)
+
         chat = self.ger.repositorio.criar_chat(
-            modo="mestre", estado={"cenario": "Tumba", "personagem": "Guerreiro", "estado_combate": ""})
+            modo="mestre",
+            estado={"cenario": "Tumba", "personagem": "Guerreiro", "estado_combate": ""},
+        )
         self.ger.registrar(chat.id, "assistant", "Você vê um corredor escuro. O que você faz?")
         self.chat_id = chat.id
 
-    def rotulos(self):
+    def rotulos(self) -> List[Tuple[str, str]]:
         return [(m.papel, m.tipo) for m in self.ger.mensagens(self.chat_id)]
 
-    def test_o_turno_segue_sem_os_livros_e_nao_deixa_a_pergunta_solta(self):
-        turno = self.c.enviar(self.chat_id, "Ataco o goblin")  # antes, a busca com falha levantava erro aqui
+    def test_o_turno_segue_sem_os_livros_e_nao_deixa_a_pergunta_solta(self) -> None:
+        turno = self.c.enviar(self.chat_id, "Ataco o goblin")
         list(turno.tokens())
         resposta = turno.concluir()
+        assert resposta is not None
         self.assertEqual(resposta.extras["fontes"], "Nenhuma fonte")
-        self.assertEqual(self.rotulos(), [("assistant", "fala"), ("user", "fala"), ("assistant", "fala")])
-        # O modelo foi avisado de que os livros não estavam disponíveis.
+        self.assertEqual(
+            self.rotulos(),
+            [("assistant", "fala"), ("user", "fala"), ("assistant", "fala")],
+        )
         sistema = self.falso.chamadas[-1]["messages"][0]["content"]
         self.assertIn("não puderam ser consultados", sistema)
 
-    def test_a_acao_seguinte_tambem_funciona(self):
+    def test_a_acao_seguinte_tambem_funciona(self) -> None:
         for acao in ("Ataco o goblin", "Ataco de novo"):
             turno = self.c.enviar(self.chat_id, acao)
             list(turno.tokens())
             turno.concluir()
-        self.assertEqual(len(self.rotulos()), 5)  # abertura + 2 ações + 2 respostas
+        self.assertEqual(len(self.rotulos()), 5)
 
 
 if __name__ == "__main__":

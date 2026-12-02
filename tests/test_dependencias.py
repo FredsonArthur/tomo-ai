@@ -8,12 +8,17 @@ Estes testes impedem que os dois arquivos fiquem em desacordo (por exemplo, uma 
 no requirements.txt e ficou de fora do lock) e que o lock contenha algo que não instala fora do Linux.
 """
 
+from __future__ import annotations
+
 import re
 import unittest
 from pathlib import Path
+from typing import Dict, List, Pattern, Tuple
 
-RAIZ = Path(__file__).resolve().parent.parent
-LINHA = re.compile(r"^([A-Za-z0-9._-]+)\s*(==|>=)\s*([^\s;]+)\s*(?:;.*)?$")
+RAIZ: Path = Path(__file__).resolve().parent.parent
+LINHA: Pattern[str] = re.compile(r"^([A-Za-z0-9._-]+)\s*(==|>=)\s*([^\s;]+)\s*(?:;.*)?$")
+
+RequisitoEntrada = Tuple[str, str, str]
 
 
 def normalizar(nome: str) -> str:
@@ -21,19 +26,25 @@ def normalizar(nome: str) -> str:
     return re.sub(r"[-_.]+", "-", nome).lower()
 
 
-def versao(texto: str) -> tuple:
+def versao(texto: str) -> Tuple[int, ...]:
     """Versão como tupla de números, para comparar ("6.12.0" > "6.6.0"). Ignora a parte local depois do "+"."""
-    return tuple(int(parte) for parte in re.findall(r"\d+", texto.split("+")[0]))
+    parte_base = texto.split("+", maxsplit=1)[0]
+    return tuple(int(parte) for parte in re.findall(r"\d+", parte_base))
 
 
-def ler(nome_do_arquivo: str):
+def ler(nome_do_arquivo: str) -> Tuple[Dict[str, RequisitoEntrada], List[str]]:
     """
-    Lê um arquivo de requisitos. Devolve (requisitos, linhas_invalidas), em que `requisitos` mapeia o nome
-    normalizado do pacote para (operador, versão, linha original).
+    Lê um arquivo de requisitos. Devolve `(requisitos, linhas_invalidas)`, em que `requisitos` mapeia o nome
+    normalizado do pacote para `(operador, versão, linha_original)`.
     """
-    requisitos, invalidas = {}, []
-    for linha in (RAIZ / nome_do_arquivo).read_text(encoding="utf-8").splitlines():
-        linha = linha.strip()
+    requisitos: Dict[str, RequisitoEntrada] = {}
+    invalidas: List[str] = []
+    caminho = RAIZ / nome_do_arquivo
+    if not caminho.is_file():
+        return requisitos, [f"Arquivo ausente: {nome_do_arquivo}"]
+
+    for linha_bruta in caminho.read_text(encoding="utf-8").splitlines():
+        linha = linha_bruta.strip()
         if not linha or linha.startswith("#"):
             continue
         achado = LINHA.match(linha)
@@ -46,38 +57,50 @@ def ler(nome_do_arquivo: str):
 
 
 class LockTest(unittest.TestCase):
+    """Testes de integridade e consistência entre `requirements.txt` e `requirements-lock.txt`."""
+
+    minimos: Dict[str, RequisitoEntrada]
+    minimos_invalidos: List[str]
+    lock: Dict[str, RequisitoEntrada]
+    lock_invalido: List[str]
+
     @classmethod
-    def setUpClass(cls):
+    def setUpClass(cls) -> None:
+        super().setUpClass()
         cls.minimos, cls.minimos_invalidos = ler("requirements.txt")
         cls.lock, cls.lock_invalido = ler("requirements-lock.txt")
 
-    def test_os_arquivos_sao_legiveis(self):
+    def test_os_arquivos_sao_legiveis(self) -> None:
         self.assertEqual(self.minimos_invalidos, [])
         self.assertEqual(self.lock_invalido, [])
         self.assertTrue(self.minimos and self.lock)
 
-    def test_toda_linha_do_lock_tem_versao_exata(self):
-        fora_do_padrao = [linha for _, (operador, _, linha) in self.lock.items() if operador != "=="]
+    def test_toda_linha_do_lock_tem_versao_exata(self) -> None:
+        fora_do_padrao: List[str] = [
+            linha for _, (operador, _, linha) in self.lock.items() if operador != "=="
+        ]
         self.assertEqual(fora_do_padrao, [])
 
-    def test_todo_requisito_do_projeto_esta_no_lock(self):
-        faltando = sorted(nome for nome in self.minimos if nome not in self.lock)
+    def test_todo_requisito_do_projeto_esta_no_lock(self) -> None:
+        faltando: List[str] = sorted(nome for nome in self.minimos if nome not in self.lock)
         self.assertEqual(faltando, [], "estas bibliotecas estão no requirements.txt, mas não no lock")
 
-    def test_a_versao_do_lock_atende_o_minimo_do_requirements(self):
+    def test_a_versao_do_lock_atende_o_minimo_do_requirements(self) -> None:
         for nome, (_, minimo, _) in self.minimos.items():
             with self.subTest(pacote=nome):
-                self.assertIn(nome, self.lock)  # se faltar, o teste acima já explica; aqui só evita um KeyError
+                self.assertIn(nome, self.lock)
                 _, fixada, _ = self.lock[nome]
                 self.assertGreaterEqual(versao(fixada), versao(minimo))
 
-    def test_o_pytorch_fica_de_fora_e_nao_ha_versoes_locais(self):
+    def test_o_pytorch_fica_de_fora_e_nao_ha_versoes_locais(self) -> None:
         """O PyTorch para CPU (2.x.y+cpu) vem de outro endereço e é instalado à parte, antes do lock."""
         self.assertNotIn("torch", self.lock)
-        com_versao_local = [linha for _, (_, numero, linha) in self.lock.items() if "+" in numero]
+        com_versao_local: List[str] = [
+            linha for _, (_, numero, linha) in self.lock.items() if "+" in numero
+        ]
         self.assertEqual(com_versao_local, [])
 
-    def test_uvloop_so_fora_do_windows(self):
+    def test_uvloop_so_fora_do_windows(self) -> None:
         """O uvloop não existe para Windows: sem o marcador, o lock não instalaria lá."""
         if "uvloop" in self.lock:
             self.assertIn('sys_platform != "win32"', self.lock["uvloop"][2])

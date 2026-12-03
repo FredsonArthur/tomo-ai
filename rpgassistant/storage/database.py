@@ -95,6 +95,7 @@ class Database:
         if not self.em_memoria:
             Path(self.caminho).parent.mkdir(parents=True, exist_ok=True)
 
+        conn: Optional[sqlite3.Connection] = None
         try:
             # isolation_level=None: controlamos as transações explicitamente (BEGIN/COMMIT).
             conn = sqlite3.connect(
@@ -106,20 +107,23 @@ class Database:
             conn.execute("PRAGMA foreign_keys = ON")
             if not self.em_memoria:
                 conn.execute("PRAGMA journal_mode = WAL")
-            self._conn = conn
 
-            integridade = self._conn.execute("PRAGMA quick_check").fetchone()
+            integridade = conn.execute("PRAGMA quick_check").fetchone()
             status = integridade[0] if integridade is not None else "erro"
             if status != "ok":
                 raise BancoDeDadosError(f"O banco de chats parece corrompido ({status}).")
+
+            self._conn = conn
             self._migrar()
         except sqlite3.DatabaseError as exc:
+            self._conn = conn
             self.fechar()
             raise BancoDeDadosError(
                 f"Não foi possível abrir o banco de chats em {self.caminho}: {exc}. "
                 "Se o arquivo estiver danificado, renomeie-o para guardar uma cópia e abra o app de novo."
             ) from exc
         except BancoDeDadosError:
+            self._conn = conn
             self.fechar()
             raise
 

@@ -6,8 +6,7 @@ import unittest
 from pathlib import Path
 from typing import List, Optional, Set, Union
 
-from rpgassistant.errors import BancoDeDadosError
-from rpgassistant.storage.database import MEMORIA, VERSAO_ATUAL, Database
+from rpgassistant.storage.database import MEMORIA, VERSAO_ATUAL, BancoDeDadosError, Database
 from tests.helpers import BaseTeste
 
 

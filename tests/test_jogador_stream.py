@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, Iterator, List, Sequence, Tuple
 
 from rpgassistant.errors import OllamaError
 from rpgassistant.modes import jogador
-from rpgassistant.modes.jogador import RespostaStream
+from rpgassistant.modes.jogador import RespostaDoJogadorEmStream
 from rpgassistant.services import prompts
 from tests.helpers import VALIDA, BaseTeste, OllamaFalso, pedacos
 
@@ -37,7 +37,7 @@ def streams_em_sequencia(*listas_de_pedacos: Sequence[str]) -> ProvedorStream:
     return responder
 
 
-def consumir(resposta: RespostaStream) -> List[str]:
+def consumir(resposta: RespostaDoJogadorEmStream) -> List[str]:
     """Itera o stream até o fim, como a thread da janela, e devolve os pedaços recebidos."""
     return list(resposta.tokens())
 

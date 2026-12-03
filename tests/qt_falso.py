@@ -129,6 +129,30 @@ class QThread(QObject):
 
 
 # ----------------------------------------------------------------------------- QtGui
+class QKeyEvent:
+    """Evento simples de teclado para testes."""
+
+    def __init__(
+        self,
+        _tipo: Any = None,
+        tecla: int = 0,
+        modificadores: int = 0,
+        texto: str = "",
+    ) -> None:
+        self._tecla: int = tecla
+        self._modificadores: int = modificadores
+        self.texto: str = texto
+
+    def key(self) -> int:
+        return self._tecla
+
+    def modifiers(self) -> int:
+        return self._modificadores
+
+    def text(self) -> str:
+        return self.texto
+
+
 class QKeySequence:
     def __init__(self, texto: str) -> None:
         self.texto: str = texto
@@ -220,12 +244,15 @@ class QLabel(QWidget):
         "setOpenExternalLinks",
     })
 
-    def __init__(self, texto: str = "", parent: Any = None) -> None:
+    def __init__(self, texto: Any = "", parent: Any = None) -> None:
+        if isinstance(texto, QObject):
+            parent = texto
+            texto = ""
         super().__init__(parent)
-        self._texto: str = texto
+        self._texto: str = str(texto)
 
     def setText(self, texto: str) -> None:
-        self._texto = texto
+        self._texto = str(texto)
 
     def text(self) -> str:
         return self._texto
@@ -234,12 +261,15 @@ class QLabel(QWidget):
 class QPushButton(QWidget):
     clicked = Signal()
 
-    def __init__(self, texto: str = "", parent: Any = None) -> None:
+    def __init__(self, texto: Any = "", parent: Any = None) -> None:
+        if isinstance(texto, QObject):
+            parent = texto
+            texto = ""
         super().__init__(parent)
-        self._texto: str = texto
+        self._texto: str = str(texto)
 
     def setText(self, texto: str) -> None:
-        self._texto = texto
+        self._texto = str(texto)
 
     def text(self) -> str:
         return self._texto
@@ -365,15 +395,18 @@ class QLineEdit(QWidget):
     editingFinished = Signal()
     _NOOPS = frozenset({"setPlaceholderText"})
 
-    def __init__(self, texto: str = "", parent: Any = None) -> None:
+    def __init__(self, texto: Any = "", parent: Any = None) -> None:
+        if isinstance(texto, QObject):
+            parent = texto
+            texto = ""
         super().__init__(parent)
-        self._texto: str = texto
+        self._texto: str = str(texto)
 
     def text(self) -> str:
         return self._texto
 
     def setText(self, texto: str) -> None:
-        self._texto = texto
+        self._texto = str(texto)
 
 
 class QComboBox(QWidget):
@@ -567,7 +600,16 @@ def instalar() -> None:
         n: v
         for n, v in globals().items()
         if n.startswith("Q")
-        and n not in ("QObject", "QThread", "QTimer", "QKeySequence", "QShortcut", "QCloseEvent", "QPoint")
+        and n not in (
+            "QObject",
+            "QThread",
+            "QTimer",
+            "QKeyEvent",
+            "QKeySequence",
+            "QShortcut",
+            "QCloseEvent",
+            "QPoint",
+        )
     }
     sys.modules["PySide6"] = _modulo("PySide6")
     sys.modules["PySide6.QtCore"] = _modulo(
@@ -581,6 +623,7 @@ def instalar() -> None:
     )
     sys.modules["PySide6.QtGui"] = _modulo(
         "PySide6.QtGui",
+        QKeyEvent=QKeyEvent,
         QKeySequence=QKeySequence,
         QShortcut=QShortcut,
         QCloseEvent=QCloseEvent,

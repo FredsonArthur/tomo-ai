@@ -77,8 +77,8 @@ def main() -> int:
     # Confere o Python e as bibliotecas antes de abrir qualquer coisa, com mensagens que dizem o que fazer.
     problemas = ambiente.verificar_ambiente()
     for problema in problemas:
-        print(("ERRO: " if problema.gravidade == "erro" else "AVISO: ") + problema.texto, file=sys.stderr)
-    if any(p.gravidade == "erro" for p in problemas):
+        print(("ERRO: " if problema.critico else "AVISO: ") + problema.texto, file=sys.stderr)
+    if any(p.critico for p in problemas):
         print("\nPara ver o estado completo da instalação:  python -m rpgassistant.diagnostico", file=sys.stderr)
         return 1
 

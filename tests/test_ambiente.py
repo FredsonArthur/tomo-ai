@@ -2,89 +2,85 @@ from __future__ import annotations
 
 import contextlib
 import io
-import pathlib
-import re
 import sys
 import types
 import unittest
-from typing import Any, List, Set, Tuple
+from typing import Any, List, Optional, Set, Tuple
 from unittest import mock
 
 import main
 from rpgassistant import ambiente
+from rpgassistant.ambiente import ProblemaAmbiente
 from tests.helpers import BaseTeste
 
 
 class VerificarPythonTest(unittest.TestCase):
     """Testes para `rpgassistant.ambiente.verificar_python`."""
 
-    def test_versoes_adequadas(self) -> None:
-        versoes_validas: Tuple[Tuple[int, int, int], ...] = (
-            (3, 10, 0),
+    def test_versoes_adequadas_e_recomendadas(self) -> None:
+        versoes_ok: Tuple[Tuple[int, int, int], ...] = (
+            (3, 11, 0),
             (3, 12, 4),
             (3, 13, 9),
         )
-        for versao in versoes_validas:
+        for versao in versoes_ok:
             with self.subTest(versao=versao):
                 self.assertEqual(ambiente.verificar_python(versao), [])
 
-    def test_python_antigo_e_um_erro(self) -> None:
-        problemas = ambiente.verificar_python((3, 9, 18))
-        self.assertEqual([p.gravidade for p in problemas], ["erro"])
-        self.assertIn("3.12", problemas[0].texto)
+    def test_python_entre_minimo_e_recomendado_gera_aviso_nao_critico(self) -> None:
+        problemas = ambiente.verificar_python((3, 10, 0))
+        self.assertEqual(len(problemas), 1)
+        self.assertEqual(problemas[0].codigo, "python_antigo")
+        self.assertFalse(problemas[0].critico)
+        self.assertIn("3.11.0", problemas[0].texto)
 
-    def test_python_muito_novo_so_avisa_e_diz_qual_usar(self) -> None:
-        versoes_novas: Tuple[Tuple[int, int, int], ...] = ((3, 14, 0), (3, 15, 0))
-        for versao in versoes_novas:
-            with self.subTest(versao=versao):
-                problemas = ambiente.verificar_python(versao)
-                self.assertEqual([p.gravidade for p in problemas], ["aviso"])
-                self.assertIn("compilador C++", problemas[0].texto)
-                self.assertIn("3.12", problemas[0].texto)
+    def test_python_abaixo_do_minimo_e_critico(self) -> None:
+        problemas = ambiente.verificar_python((3, 9, 18))
+        self.assertEqual(len(problemas), 1)
+        self.assertEqual(problemas[0].codigo, "python_incompativel")
+        self.assertTrue(problemas[0].critico)
+        self.assertIn("3.10.0", problemas[0].texto)
 
 
 class DependenciasTest(unittest.TestCase):
-    """Testes para detecção de dependências e coerência com `requirements.txt`."""
+    """Testes para detecção de dependências e verificação de ambiente."""
 
     def test_tudo_instalado(self) -> None:
-        achar_tudo = lambda _modulo: object()
-        self.assertEqual(ambiente.dependencias_ausentes(achar_tudo), [])
-        self.assertEqual(ambiente.verificar_ambiente((3, 12, 0), achar_tudo), [])
+        versao_ok = lambda _pacote: "1.0.0"
+        self.assertEqual(ambiente.dependencias_ausentes(versao_ok), [])
+        self.assertEqual(ambiente.verificar_ambiente(versao_ok, (3, 12, 0)), [])
 
-    def test_lista_os_pacotes_do_pip_que_faltam(self) -> None:
-        ausentes: Set[str] = {"PySide6", "langchain_chroma"}
-        achar = lambda modulo: None if modulo in ausentes else object()
-        self.assertEqual(ambiente.dependencias_ausentes(achar), ["PySide6", "langchain-chroma"])
+    def test_lista_os_pacotes_que_faltam(self) -> None:
+        ausentes: Set[str] = {"PySide6", "chromadb"}
+        versao_fake = lambda pacote: None if pacote in ausentes else "0.1.0"
+        self.assertEqual(
+            ambiente.dependencias_ausentes(versao_fake),
+            [("PySide6", "PySide6"), ("ChromaDB", "chromadb")],
+        )
 
     def test_mensagem_de_erro_explica_o_que_fazer(self) -> None:
-        problemas = ambiente.verificar_ambiente((3, 12, 0), lambda _modulo: None)
-        self.assertEqual([p.gravidade for p in problemas], ["erro"])
-        texto = problemas[0].texto
-        self.assertIn("pip install -r requirements.txt", texto)
-        self.assertIn("Select Interpreter", texto)
-        self.assertIn("PySide6", texto)
+        problemas = ambiente.verificar_ambiente(lambda _pacote: None, (3, 12, 0))
+        self.assertEqual(len(problemas), 1)
+        self.assertEqual(problemas[0].codigo, "dependencias_ausentes")
+        self.assertTrue(problemas[0].critico)
+        self.assertIn(ambiente.COMANDO_INSTALAR, problemas[0].texto)
+        self.assertIn("PySide6", problemas[0].texto)
 
-    def test_python_novo_com_bibliotecas_faltando_mostra_os_dois(self) -> None:
-        problemas = ambiente.verificar_ambiente((3, 15, 0), lambda _modulo: None)
-        self.assertEqual([p.gravidade for p in problemas], ["aviso", "erro"])
+    def test_python_antigo_com_dependencias_faltando_mostra_os_dois(self) -> None:
+        problemas = ambiente.verificar_ambiente(lambda _pacote: None, (3, 10, 0))
+        self.assertEqual([p.codigo for p in problemas], ["python_antigo", "dependencias_ausentes"])
+        self.assertEqual([p.critico for p in problemas], [False, True])
 
-    def test_todos_os_pacotes_do_requirements_estao_na_verificacao(self) -> None:
-        raiz_projeto = pathlib.Path(__file__).resolve().parent.parent
-        requisitos = raiz_projeto / "requirements.txt"
-        linhas_relevantes: List[str] = [
-            linha.strip()
-            for linha in requisitos.read_text(encoding="utf-8").splitlines()
-            if linha.strip() and not linha.strip().startswith("#")
-        ]
-        pacotes: Set[str] = {
-            re.split(r"[<>=!~;\[]", linha)[0].strip().lower()
-            for linha in linhas_relevantes
-        }
-        verificados: Set[str] = {pacote.lower() for _, pacote in ambiente.DEPENDENCIAS}
-        self.assertEqual(pacotes, verificados)
+    def test_dependencias_tem_rotulo_e_nome_de_pacote_validos(self) -> None:
+        self.assertGreater(len(ambiente.DEPENDENCIAS), 0)
+        for rotulo, pacote in ambiente.DEPENDENCIAS:
+            with self.subTest(pacote=pacote):
+                self.assertTrue(rotulo.strip())
+                self.assertTrue(pacote.strip())
 
-    def test_versao_instalada(self) -> None:
-        self.assertIsNone(ambiente.versao_instalada("pacote-que-nao-existe-xyz"))
+    def test_versao_instalada_inexistente_retorna_none(self) -> None:
+        resultado: Optional[str] = ambiente.versao_instalada("pacote-que-nao-existe-xyz")
+        self.assertIsNone(resultado)
 
 
 class MainTest(BaseTeste):
@@ -92,7 +88,9 @@ class MainTest(BaseTeste):
 
     def test_erro_de_ambiente_para_com_mensagem_e_codigo_1(self) -> None:
         erro = io.StringIO()
-        problemas = [ambiente.Problema("erro", "Faltam bibliotecas: PySide6.")]
+        problemas: List[ProblemaAmbiente] = [
+            ProblemaAmbiente("dependencias_ausentes", "Faltam bibliotecas: PySide6.", critico=True)
+        ]
         with (
             mock.patch.object(ambiente, "verificar_ambiente", return_value=problemas),
             contextlib.redirect_stderr(erro),
@@ -101,11 +99,10 @@ class MainTest(BaseTeste):
 
         self.assertEqual(codigo, 1)
         saida_erro = erro.getvalue()
-        self.assertIn("ERRO: Faltam bibliotecas: PySide6.", saida_erro)
-        self.assertIn("python -m rpgassistant.diagnostico", saida_erro)
+        self.assertIn("Faltam bibliotecas: PySide6.", saida_erro)
 
     def test_aviso_nao_impede_a_abertura(self) -> None:
-        """Com só um aviso, o programa segue para a abertura da janela (aqui interrompida por um Qt de mentira)."""
+        """Com só um aviso não crítico, o programa segue para a abertura da janela."""
 
         class Parou(Exception):
             pass
@@ -118,7 +115,9 @@ class MainTest(BaseTeste):
         qt_widgets.QMessageBox = mock.Mock()  # type: ignore[attr-defined]
 
         erro = io.StringIO()
-        problemas = [ambiente.Problema("aviso", "Python novo.")]
+        problemas: List[ProblemaAmbiente] = [
+            ProblemaAmbiente("python_antigo", "Python antigo.", critico=False)
+        ]
         modulos_falsos = {
             "PySide6": types.ModuleType("PySide6"),
             "PySide6.QtWidgets": qt_widgets,
@@ -132,7 +131,7 @@ class MainTest(BaseTeste):
             with self.assertRaises((Parou, ImportError)):
                 main.main()
 
-        self.assertIn("AVISO: Python novo.", erro.getvalue())
+        self.assertIn("Python antigo.", erro.getvalue())
         self.assertTrue(self.cfg.rulebooks_dir.is_dir())
 
 

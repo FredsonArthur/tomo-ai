@@ -2,108 +2,163 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import unittest
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 from unittest import mock
 
 from rpgassistant import calibrar
-from rpgassistant.errors import BaseVaziaError
-from rpgassistant.services.rag import ResultadoBusca
+from rpgassistant.calibrar import (
+    RelatorioCalibracao,
+    ResultadoBusca,
+    calibrar_relevancia,
+    carregar_dataset_calibracao,
+)
 from tests.helpers import BaseTeste
 
 
-class SugerirLimiarTest(BaseTeste):
-    """Testes unitários para cálculo de limiar e leitura de perguntas em `calibrar`."""
+def _item(similaridade: Optional[float]) -> ResultadoBusca:
+    if similaridade is None:
+        return {}
+    return {"similaridade": similaridade}
+
+
+class CalibrarRelevanciaTest(BaseTeste):
+    """Testes unitários para cálculo de limiar e leitura de dataset em `calibrar`."""
 
     def test_grupos_separados_sugere_um_valor_entre_eles(self) -> None:
-        s = calibrar.sugerir_limiar([0.5, 0.6, 0.7], [0.1, 0.2, 0.3])
-        self.assertTrue(s.separavel)
-        self.assertEqual((s.acertos, s.total), (6, 6))
-        self.assertGreater(s.limiar, 0.3)
-        self.assertLessEqual(s.limiar, 0.5)
-        self.assertEqual((s.minimo_dentro, s.maximo_fora), (0.5, 0.3))
+        notas: Dict[str, Optional[float]] = {
+            "d1": 0.5,
+            "d2": 0.6,
+            "d3": 0.7,
+            "f1": 0.1,
+            "f2": 0.2,
+            "f3": 0.3,
+        }
 
-    def test_grupos_sobrepostos_erra_o_minimo(self) -> None:
-        s = calibrar.sugerir_limiar([0.2, 0.6, 0.7, 0.8], [0.3, 0.1, 0.15])
-        self.assertFalse(s.separavel)
-        self.assertEqual((s.acertos, s.total), (6, 7))  # só a pergunta de dentro com 0.2 fica de fora
-        self.assertGreater(s.limiar, 0.3)
+        def buscar(pergunta: str, _k: int) -> List[ResultadoBusca]:
+            return [_item(notas[pergunta])]
+
+        relatorio = calibrar_relevancia(
+            ["d1", "d2", "d3"],
+            ["f1", "f2", "f3"],
+            buscar=buscar,
+            top_k=1,
+            limiar_atual=0.3,
+        )
+        self.assertEqual(relatorio.min_dentro, 0.5)
+        self.assertEqual(relatorio.max_fora, 0.3)
+        self.assertAlmostEqual(relatorio.margem_separacao, 0.2)
+        self.assertGreater(relatorio.limiar_sugerido, 0.3)
+        self.assertLessEqual(relatorio.limiar_sugerido, 0.5)
+        self.assertEqual((relatorio.falsos_negativos, relatorio.falsos_positivos), (0, 0))
+
+    def test_grupos_sobrepostos_minimiza_erros(self) -> None:
+        notas: Dict[str, Optional[float]] = {
+            "d1": 0.2,
+            "d2": 0.6,
+            "d3": 0.7,
+            "d4": 0.8,
+            "f1": 0.3,
+            "f2": 0.1,
+            "f3": 0.15,
+        }
+
+        def buscar(pergunta: str, _k: int) -> List[ResultadoBusca]:
+            return [_item(notas[pergunta])]
+
+        relatorio = calibrar_relevancia(
+            ["d1", "d2", "d3", "d4"],
+            ["f1", "f2", "f3"],
+            buscar=buscar,
+            top_k=1,
+            limiar_atual=0.3,
+        )
+        self.assertLessEqual(relatorio.limiar_sugerido, 0.3)
+        self.assertEqual(relatorio.falsos_negativos + relatorio.falsos_positivos, 1)
 
     def test_precisa_dos_dois_grupos(self) -> None:
         with self.assertRaises(ValueError):
-            calibrar.sugerir_limiar([], [0.1])
+            calibrar_relevancia([], ["f1"], buscar=lambda _p, _k: [])
         with self.assertRaises(ValueError):
-            calibrar.sugerir_limiar([0.5], [])
+            calibrar_relevancia(["d1"], [], buscar=lambda _p, _k: [])
 
-    def test_ler_perguntas_ignora_linhas_vazias_e_comentarios(self) -> None:
-        arquivo = self.pasta / "perguntas.txt"
+    def test_carregar_dataset_calibracao(self) -> None:
+        arquivo = self.pasta / "calibracao.json"
         arquivo.write_text(
-            "# comentário\n\nComo funciona agarrar?\n  Qual o dano de queda?  \n",
+            json.dumps({
+                "dentro": ["Como funciona agarrar?", "  Qual o dano de queda?  "],
+                "fora": ["Receita de bolo", ""],
+            }),
             encoding="utf-8",
         )
-        self.assertEqual(
-            calibrar.ler_perguntas(arquivo),
-            ["Como funciona agarrar?", "Qual o dano de queda?"],
-        )
+        dentro, fora = carregar_dataset_calibracao(arquivo)
+        self.assertEqual(dentro, ["Como funciona agarrar?", "Qual o dano de queda?"])
+        self.assertEqual(fora, ["Receita de bolo"])
 
 
-class ComandosParaAplicarTest(unittest.TestCase):
-    """O comando que o script sugere precisa funcionar em cada terminal."""
-
-    def test_um_comando_para_cada_terminal(self) -> None:
-        comandos: Dict[str, str] = dict(calibrar.comandos_para_aplicar(0.35))
-        self.assertEqual(set(comandos), {"Linux/macOS", "Windows (PowerShell)", "Windows (cmd)"})
-        self.assertEqual(comandos["Linux/macOS"], "RPG_RELEVANCIA_MINIMA=0.35 python main.py")
-        self.assertEqual(comandos["Windows (PowerShell)"], '$env:RPG_RELEVANCIA_MINIMA = "0.35"; python main.py')
-        # As aspas do cmd evitam um espaço sobrando no valor da variável.
-        self.assertEqual(comandos["Windows (cmd)"], 'set "RPG_RELEVANCIA_MINIMA=0.35" && python main.py')
-
-    def test_o_valor_sempre_tem_duas_casas(self) -> None:
-        for _, comando in calibrar.comandos_para_aplicar(0.3):
-            self.assertIn("0.30", comando)
-
-
-class CalibrarTest(BaseTeste):
-    """Testes do fluxo completo de calibração e execução via CLI em `calibrar`."""
-
-    def executar(
-        self,
-        buscar: Callable[[str], ResultadoBusca],
-        dentro: List[str],
-        fora: List[str],
-    ) -> Tuple[calibrar.SugestaoLimiar, str]:
-        saida = io.StringIO()
-        with contextlib.redirect_stdout(saida):
-            sugestao = calibrar.calibrar(dentro, fora, buscar=buscar)
-        return sugestao, saida.getvalue()
+class RelatorioECliCalibrarTest(BaseTeste):
+    """Testes de formatação do relatório e execução via CLI em `calibrar`."""
 
     def test_relatorio_e_sugestao(self) -> None:
         notas: Dict[str, Optional[float]] = {"d1": 0.6, "d2": 0.55, "f1": 0.1, "f2": 0.2}
-        buscar = lambda pergunta: ResultadoBusca("", "", notas[pergunta], 1)
-        sugestao, texto = self.executar(buscar, ["d1", "d2"], ["f1", "f2"])
-        self.assertTrue(sugestao.separavel)
-        self.assertIn("Limiar atual: 0.30", texto)
-        self.assertIn("passa", texto)
-        self.assertIn("recusa", texto)
-        self.assertIn(f"RPG_RELEVANCIA_MINIMA={sugestao.limiar:.2f}", texto)
-        # O relatório mostra o comando de cada terminal, não só o do Linux/macOS.
-        self.assertIn("Windows (PowerShell)", texto)
-        self.assertIn("Windows (cmd)", texto)
 
-    def test_pergunta_sem_trechos_conta_como_zero(self) -> None:
-        buscar = lambda pergunta: ResultadoBusca("", "", None if pergunta == "f1" else 0.5, 0)
-        sugestao, _ = self.executar(buscar, ["d1"], ["f1"])
-        self.assertEqual(sugestao.maximo_fora, 0.0)
-
-    def test_main_sem_base_explica_e_retorna_erro(self) -> None:
-        def sem_base(_pergunta: str) -> ResultadoBusca:
-            raise BaseVaziaError("A base de livros ainda não foi indexada. Rode: python -m rpgassistant.indexar")
+        def buscar(pergunta: str, _k: int) -> List[ResultadoBusca]:
+            return [_item(notas[pergunta])]
 
         saida = io.StringIO()
-        with mock.patch.object(calibrar.rag, "buscar_contexto", sem_base), contextlib.redirect_stdout(saida):
-            codigo = calibrar.main([])
-        self.assertEqual(codigo, 1)
-        self.assertIn("rpgassistant.indexar", saida.getvalue())
+        with contextlib.redirect_stdout(saida):
+            relatorio = calibrar_relevancia(
+                ["d1", "d2"],
+                ["f1", "f2"],
+                buscar=buscar,
+                top_k=1,
+                limiar_atual=0.3,
+            )
+            print(relatorio.formatar_texto())
+
+        texto = saida.getvalue()
+        self.assertIn("Limiar atual (config):    0.30", texto)
+        self.assertIn("aceita", texto)
+        self.assertIn("recusa", texto)
+        self.assertIn(f"RPG_RELEVANCIA_MINIMA={relatorio.limiar_sugerido:.2f}", texto)
+
+    def test_pergunta_sem_trechos_conta_como_zero(self) -> None:
+        def buscar(pergunta: str, _k: int) -> List[ResultadoBusca]:
+            if pergunta == "f1":
+                return []
+            return [_item(0.5)]
+
+        relatorio = calibrar_relevancia(["d1"], ["f1"], buscar=buscar, top_k=1, limiar_atual=0.3)
+        self.assertEqual(relatorio.max_fora, 0.0)
+
+    def test_main_com_dataset_e_busca_mockada(self) -> None:
+        dataset = self.pasta / "dataset.json"
+        dataset.write_text(
+            json.dumps({"dentro": ["d1"], "fora": ["f1"]}),
+            encoding="utf-8",
+        )
+        saida = io.StringIO()
+        relatorio_falso = RelatorioCalibracao(
+            limiar_atual=0.3,
+            limiar_sugerido=0.4,
+            min_dentro=0.6,
+            media_dentro=0.6,
+            max_fora=0.2,
+            media_fora=0.2,
+            margem_separacao=0.4,
+            falsos_negativos=0,
+            falsos_positivos=0,
+            amostras=[],
+        )
+        with (
+            mock.patch.object(calibrar, "calibrar_relevancia", return_value=relatorio_falso),
+            contextlib.redirect_stdout(saida),
+        ):
+            codigo: Any = calibrar.main(["--dataset", str(dataset)])
+
+        self.assertEqual(codigo, 0)
+        self.assertIn("RPG_RELEVANCIA_MINIMA=0.40", saida.getvalue())
 
 
 if __name__ == "__main__":

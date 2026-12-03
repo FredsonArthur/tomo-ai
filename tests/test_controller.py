@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from rpgassistant.core import controller as ctl
 from rpgassistant.core import policy
 from rpgassistant.core.chats import GerenciadorDeChats
-from rpgassistant.core.controller import ControladorDeChat, TurnoEmAndamento
+from rpgassistant.core.controller import ControladorDeChat, Turno
 from rpgassistant.core.models import MensagemChat
 from rpgassistant.errors import ModoJaDefinidoError, OllamaError
 from rpgassistant.modes import jogador, mestre
@@ -27,7 +27,7 @@ from tests.helpers import (
 )
 
 
-def executar(turno: TurnoEmAndamento) -> Tuple[List[str], Optional[MensagemChat]]:
+def executar(turno: Turno) -> Tuple[List[str], Optional[MensagemChat]]:
     """Faz o que a janela faz: consome o streaming e grava a resposta."""
     partes = list(turno.tokens())
     return partes, turno.concluir()

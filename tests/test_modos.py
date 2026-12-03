@@ -86,7 +86,7 @@ class ConstantesTest(unittest.TestCase):
     """Testes de integridade das constantes públicas de modos e rótulos."""
 
     def test_modos_e_rotulos(self) -> None:
-        self.assertEqual(modos.MODOS, [ASSISTENTE, MESTRE, JOGADOR])
+        self.assertEqual(list(modos.MODOS), [ASSISTENTE, MESTRE, JOGADOR])
         self.assertEqual(set(modos.ROTULOS_MODO), set(modos.MODOS))
 
 

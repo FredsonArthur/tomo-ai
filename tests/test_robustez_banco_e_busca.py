@@ -43,7 +43,9 @@ class Doc:
 class BancoSemColecao:
     """Base vetorial sem o atributo privado `_collection`, como num Chroma que o tenha renomeado."""
 
-    def similarity_search_with_score(self, _query: str, _k: int) -> List[Tuple[Doc, float]]:
+    def similarity_search_with_score(
+        self, _query: str, k: int = 4, **_kwargs: Any
+    ) -> List[Tuple[Doc, float]]:
         return [(Doc("A", {"source": "/x/rulebooks/core/PHB.md"}), 0.6)]
 
 

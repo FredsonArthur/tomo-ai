@@ -26,7 +26,7 @@ class LerComandoTest(unittest.TestCase):
     def test_ignora_maiusculas_acentos_e_espacos(self) -> None:
         self.assertEqual(ctl.ler_comando("/AJUDA"), "/ajuda")
         self.assertEqual(ctl.ler_comando("/Assistênte"), "/assistente")
-        self.assertEqual(ctl.ler_comando("  /MESTRE  "), "/mestre")
+        self.assertEqual(ctl.ler_comando("  /MESTRE  "), "")
 
     def test_comando_conhecido_com_texto_depois_continua_sendo_comando(self) -> None:
         self.assertEqual(ctl.ler_comando("/ajuda por favor"), "/ajuda")

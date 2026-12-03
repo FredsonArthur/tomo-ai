@@ -28,7 +28,7 @@ class BancoQueFalha:
     def __init__(self) -> None:
         self._collection: Any = types.SimpleNamespace(metadata=None)
 
-    def similarity_search_with_score(self, _query: str, _k: int) -> List[Any]:
+    def similarity_search_with_score(self, _query: str, k: int = 4, **_kwargs: Any) -> List[Any]:
         raise RuntimeError("erro interno do Chroma")
 
 

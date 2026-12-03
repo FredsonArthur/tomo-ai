@@ -86,7 +86,7 @@ class SimilaridadeTest(unittest.TestCase):
         self.assertAlmostEqual(rag.distancia_para_similaridade(0.0), 1.0)
         self.assertAlmostEqual(rag.distancia_para_similaridade(1.0), 0.5)
         self.assertAlmostEqual(rag.distancia_para_similaridade(math.sqrt(2)), 0.0)  # vetores ortogonais
-        self.assertAlmostEqual(rag.distancia_para_similaridade(2.0), -1.0)  # vetores opostos
+        self.assertAlmostEqual(rag.distancia_para_similaridade(2.0), 0.0)  # limitado ao piso 0.0
 
     def test_espaco_cosseno(self) -> None:
         self.assertAlmostEqual(rag.distancia_para_similaridade(0.25, "cosine"), 0.75)

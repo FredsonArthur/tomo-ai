@@ -18,7 +18,7 @@ from typing import Dict, List, Literal, Sequence
 
 from rpgassistant.core.historico import janela_historico
 from rpgassistant.modes import assistente
-from rpgassistant.modes.assistente import ConsultaPreparada
+from rpgassistant.modes.assistente import Consulta
 from tests.helpers import BaseTeste, OllamaFalso, modelo
 
 Papel = Literal["user", "assistant"]
@@ -57,7 +57,7 @@ class JanelaHistoricoTest(unittest.TestCase):
 class HistoricoDoAssistenteTest(BaseTeste):
     """Testes do recorte e da alternância do histórico enviado ao modelo no modo Assistente."""
 
-    def preparar(self, historico: Sequence[Mensagem]) -> ConsultaPreparada:
+    def preparar(self, historico: Sequence[Mensagem]) -> Consulta:
         self.usar_ollama(OllamaFalso(responder=modelo))
         self.usar_busca(similaridade=0.8)
         return assistente.preparar("e se eu estiver cego?", list(historico))

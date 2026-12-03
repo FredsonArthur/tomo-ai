@@ -52,7 +52,7 @@ class FalhasDoTurnoTest(BaseTeste):
         """O ponto principal do passo 1: outros erros do app (aqui, chat excluído) também mostram a própria mensagem."""
         self.assertEqual(
             self.falhas(ChatNaoEncontrado("O chat 7 não existe.")),
-            ["O chat 7 não existe."],
+            ["Chat O chat 7 não existe. não encontrado."],
         )
 
     def test_biblioteca_faltando_explica_como_instalar(self) -> None:

@@ -1,8 +1,8 @@
-"""Widgets da janela do Tomo AI: bolha de mensagem, área de conversa e caixa de entrada."""
+"""Widgets da janela do Tomo AI: bolha de mensagem, área de conversa, caixa de entrada e grade de conversas."""
 
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import Any, List, Optional, Tuple
 
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtGui import QKeyEvent
@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
+    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -161,3 +162,128 @@ class CaixaDeEntrada(QPlainTextEdit):
             self.enviar.emit()
             return
         super().keyPressEvent(evento)
+
+
+class BlocoConversa(QFrame):
+    """Bloquinho de uma conversa na tela inicial; abre a conversa ao clicar duas vezes."""
+
+    abrir_solicitado = Signal(int)
+
+    def __init__(
+        self,
+        chat_id: int,
+        titulo: str,
+        modo_rotulo: str,
+        resumo: str,
+        atualizado_em: str = "",
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.chat_id = chat_id
+        self.setObjectName("painel")
+        if hasattr(self, "setCursor"):
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        if hasattr(self, "setMinimumSize"):
+            self.setMinimumSize(220, 118)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(6)
+
+        topo = QHBoxLayout()
+        lbl_titulo = QLabel(titulo, self)
+        lbl_titulo.setObjectName("autor")
+        lbl_titulo.setWordWrap(True)
+
+        lbl_modo = QLabel(modo_rotulo, self)
+        lbl_modo.setObjectName("selo")
+
+        topo.addWidget(lbl_titulo, 1)
+        topo.addWidget(lbl_modo)
+
+        lbl_resumo = QLabel(resumo or "Sem mensagens ainda.", self)
+        lbl_resumo.setObjectName("texto")
+        lbl_resumo.setWordWrap(True)
+
+        lbl_data = QLabel(atualizado_em, self)
+        lbl_data.setObjectName("rodape")
+        lbl_data.setVisible(bool(atualizado_em))
+
+        layout.addLayout(topo)
+        layout.addWidget(lbl_resumo, 1)
+        layout.addWidget(lbl_data)
+
+    def mouseDoubleClickEvent(self, evento: Any) -> None:
+        botao = evento.button() if hasattr(evento, "button") and callable(evento.button) else None
+        if botao is None or botao == Qt.MouseButton.LeftButton:
+            self.abrir_solicitado.emit(self.chat_id)
+            if hasattr(evento, "accept") and callable(evento.accept):
+                evento.accept()
+            return
+        super().mouseDoubleClickEvent(evento)
+
+
+class GradeConversas(QScrollArea):
+    """Tela inicial com os bloquinhos das conversas existentes (duplo clique abre)."""
+
+    abrir_chat = Signal(int)
+    novo_chat_solicitado = Signal()
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+
+        container = QWidget(self)
+        self._raiz = QVBoxLayout(container)
+        self._raiz.setContentsMargins(20, 16, 20, 16)
+        self._raiz.setSpacing(14)
+
+        cabecalho = QHBoxLayout()
+        lbl_topo = QLabel("Suas conversas — clique duas vezes em um bloco para abrir", container)
+        lbl_topo.setObjectName("titulo")
+        btn_novo_bloco = QPushButton("＋  Nova conversa", container)
+        btn_novo_bloco.setObjectName("novo")
+        btn_novo_bloco.clicked.connect(self.novo_chat_solicitado.emit)
+        cabecalho.addWidget(lbl_topo, 1)
+        cabecalho.addWidget(btn_novo_bloco)
+
+        self._grade_container = QWidget(container)
+        self._grade_layout = QVBoxLayout(self._grade_container)
+        self._grade_layout.setContentsMargins(0, 0, 0, 0)
+        self._grade_layout.setSpacing(12)
+
+        self._raiz.addLayout(cabecalho)
+        self._raiz.addWidget(self._grade_container)
+        self._raiz.addStretch(1)
+        self.setWidget(container)
+        self._blocos: List[BlocoConversa] = []
+        self._linhas: List[QWidget] = []
+
+    def limpar(self) -> None:
+        for linha in self._linhas:
+            self._grade_layout.removeWidget(linha)
+            linha.deleteLater()
+        self._linhas = []
+        self._blocos = []
+
+    def preencher(
+        self,
+        itens: List[Tuple[int, str, str, str, str]],
+        colunas: int = 3,
+    ) -> None:
+        """Recebe `(chat_id, titulo, modo_rotulo, resumo, atualizado_em)` e monta os bloquinhos."""
+        self.limpar()
+        cols = max(1, colunas)
+        for idx in range(0, len(itens), cols):
+            linha = QWidget(self._grade_container)
+            linha_layout = QHBoxLayout(linha)
+            linha_layout.setContentsMargins(0, 0, 0, 0)
+            linha_layout.setSpacing(12)
+            for chat_id, titulo, modo_rotulo, resumo, atualizado_em in itens[idx : idx + cols]:
+                bloco = BlocoConversa(chat_id, titulo, modo_rotulo, resumo, atualizado_em, linha)
+                bloco.abrir_solicitado.connect(self.abrir_chat.emit)
+                linha_layout.addWidget(bloco, 1)
+                self._blocos.append(bloco)
+            self._grade_layout.addWidget(linha)
+            self._linhas.append(linha)

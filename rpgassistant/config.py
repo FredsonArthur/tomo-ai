@@ -16,11 +16,14 @@ Variáveis de ambiente:
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Mapping
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+_CHAT_ID_SEGURO = re.compile(r"^[A-Za-z0-9_-]+$")
 
 # Temperatura por perfil de jogador (UC07). Valores iniciais, a ajustar nos testes.
 _TEMPERATURAS_ARQUETIPO: Dict[str, float] = {
@@ -29,6 +32,14 @@ _TEMPERATURAS_ARQUETIPO: Dict[str, float] = {
     "Roleplay": 0.8,        # criativo, rico em falas
     "Personalizado": 0.6,   # perfil escrito pelo usuário
 }
+
+
+def normalizar_chat_id(chat_id: str | int) -> str:
+    """Valida e normaliza um identificador de chat para uso seguro em caminhos."""
+    valor = str(chat_id).strip()
+    if not valor or not _CHAT_ID_SEGURO.fullmatch(valor):
+        raise ValueError(f"chat_id inválido para caminho de armazenamento: {chat_id!r}")
+    return valor
 
 
 def _inteiro_do_ambiente(nome: str, padrao: int, minimo: int = 1) -> int:
@@ -98,6 +109,31 @@ class Config:
     temperatura_arquetipo_padrao: float = 0.5
 
     @property
+    def chats_dir(self) -> Path:
+        """Diretório raiz para dados isolados de cada chat."""
+        return self.data_dir / "chats"
+
+    def chat_dir(self, chat_id: str | int) -> Path:
+        """Diretório base de um chat específico."""
+        return self.chats_dir / normalizar_chat_id(chat_id)
+
+    def chat_fontes_dir(self, chat_id: str | int) -> Path:
+        """Pasta de fontes próprias (PDF, Markdown, imagens) de um chat."""
+        return self.chat_dir(chat_id) / "fontes"
+
+    def chat_vectordb_dir(self, chat_id: str | int) -> Path:
+        """Diretório do índice vetorial isolado de um chat."""
+        return self.chat_dir(chat_id) / "vectordb"
+
+    def garantir_pastas_do_chat(self, chat_id: str | int) -> tuple[Path, Path]:
+        """Cria (se necessário) as pastas de fontes e base vetorial de um chat específico."""
+        fontes = self.chat_fontes_dir(chat_id)
+        vectordb = self.chat_vectordb_dir(chat_id)
+        fontes.mkdir(parents=True, exist_ok=True)
+        vectordb.mkdir(parents=True, exist_ok=True)
+        return fontes, vectordb
+
+    @property
     def rulebooks_dir(self) -> Path:
         return self.data_dir / "rulebooks"
 
@@ -125,8 +161,9 @@ class Config:
         return self.temperatura_arquetipos.get(arquetipo, self.temperatura_arquetipo_padrao)
 
     def garantir_pastas(self) -> None:
-        """Cria as pastas de dados, livros, logs e rascunhos, se ainda não existirem."""
+        """Cria as pastas base de dados, chats, livros, logs e rascunhos, se ainda não existirem."""
         self.rulebooks_dir.mkdir(parents=True, exist_ok=True)
+        self.chats_dir.mkdir(parents=True, exist_ok=True)
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         self.rascunhos_dir.mkdir(parents=True, exist_ok=True)
 

@@ -1,8 +1,10 @@
 """
 Janela principal (Tomo AI)
 ----------------------------
-Lista de chats à esquerda e a conversa à direita. Toda a lógica (modo, histórico, respostas, salvamento)
-está no ControladorDeChat; esta janela só mostra o que ele devolve e roda o modelo fora da thread da tela.
+Lista de chats à esquerda e, à direita, alterna entre a tela inicial de bloquinhos de conversa
+(duplo clique abre a conversa) e a conversa ativa. Toda a lógica (modo, histórico, respostas,
+salvamento) está no ControladorDeChat; esta janela só mostra o que ele devolve e roda o modelo
+fora da thread da tela.
 
 Ciclo de um turno (uma mensagem enviada, uma configuração ou um feedback):
     _iniciar_turno -> TurnoThread -> sinais (_ao_salvar, _ao_pedaco, _ao_concluir/_ao_falhar/_ao_cancelar)
@@ -52,7 +54,7 @@ from rpgassistant.modes.jogador import ARQUETIPOS_DISPONIVEIS
 from rpgassistant.ui import apresentacao as ap
 from rpgassistant.ui.dialogos import DialogoJogador, DialogoMestre
 from rpgassistant.ui.estilos import TEMA_ESCURO
-from rpgassistant.ui.widgets import AreaConversa, BolhaMensagem, CaixaDeEntrada
+from rpgassistant.ui.widgets import AreaConversa, BolhaMensagem, CaixaDeEntrada, GradeConversas
 from rpgassistant.ui.workers import OllamaThread, TurnoThread
 
 logger = logging.getLogger(__name__)
@@ -83,6 +85,7 @@ class JanelaPrincipal(QMainWindow):
         self._abrir_config_ao_fim: bool = False
         self._atualizando_painel: bool = False
         self._encerrando: bool = False
+        self._mostrando_inicio: bool = False
 
         self.setWindowTitle("Tomo AI")
         self.resize(1120, 740)
@@ -104,10 +107,10 @@ class JanelaPrincipal(QMainWindow):
         return self._ocupado
 
     def _montar_interface(self) -> None:
-        """Divide a janela em duas partes: a lista de chats (esquerda) e a conversa (direita)."""
+        """Divide a janela em duas partes: a lista de chats (esquerda) e a área principal (direita)."""
         divisor = QSplitter(Qt.Orientation.Horizontal, self)
         divisor.addWidget(self._montar_lateral())
-        divisor.addWidget(self._montar_conversa())
+        divisor.addWidget(self._montar_area_principal())
         divisor.setChildrenCollapsible(False)
         divisor.setStretchFactor(0, 0)
         divisor.setStretchFactor(1, 1)
@@ -115,7 +118,7 @@ class JanelaPrincipal(QMainWindow):
         self.setCentralWidget(divisor)
 
     def _montar_lateral(self) -> QWidget:
-        """Parte esquerda: o botão de novo chat e a lista de conversas."""
+        """Parte esquerda: atalho para a tela inicial de conversas, botão de novo chat e lista."""
         lateral = QWidget(self)
         lateral.setMinimumWidth(245)
         layout = QVBoxLayout(lateral)
@@ -124,23 +127,60 @@ class JanelaPrincipal(QMainWindow):
 
         secao = QLabel("CONVERSAS", lateral)
         secao.setObjectName("secao")
+
+        self.btn_inicio = QPushButton("🏠  Início (blocos)", lateral)
+        self.btn_inicio.clicked.connect(self._exibir_tela_inicial)
+
         self.btn_novo = QPushButton("＋  Novo chat", lateral)
         self.btn_novo.setObjectName("novo")
         self.btn_novo.clicked.connect(self._novo_chat)
 
         self.lista = QListWidget(lateral)
         self.lista.currentRowChanged.connect(self._ao_mudar_linha)
+        if hasattr(self.lista, "itemDoubleClicked"):
+            self.lista.itemDoubleClicked.connect(self._ao_duplo_clique_lista)
         self.lista.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.lista.customContextMenuRequested.connect(self._menu_da_lista)
 
         layout.addWidget(secao)
+        layout.addWidget(self.btn_inicio)
         layout.addWidget(self.btn_novo)
         layout.addWidget(self.lista, 1)
         return lateral
 
-    def _montar_conversa(self) -> QWidget:
-        """Parte direita: cabeçalho, painel da sessão, área de mensagens e caixa de entrada."""
-        conversa = QWidget(self)
+    def _montar_area_principal(self) -> QWidget:
+        """Parte direita com tela inicial de bloquinhos e painel da conversa ativa."""
+        container = QWidget(self)
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        self.tela_inicio = GradeConversas(container)
+        self.tela_inicio.abrir_chat.connect(self._abrir_conversa_por_bloco)
+        self.tela_inicio.novo_chat_solicitado.connect(self._novo_chat)
+
+        self.painel_conversa = self._montar_conversa(container)
+
+        layout.addWidget(self.tela_inicio, 1)
+        layout.addWidget(self.painel_conversa, 1)
+
+        self.tela_inicio.setVisible(False)
+        self.painel_conversa.setVisible(True)
+        return container
+
+    def _mostrar_conversa(self) -> None:
+        self._mostrando_inicio = False
+        self.tela_inicio.setVisible(False)
+        self.painel_conversa.setVisible(True)
+
+    def _mostrar_inicio(self) -> None:
+        self._mostrando_inicio = True
+        self.painel_conversa.setVisible(False)
+        self.tela_inicio.setVisible(True)
+
+    def _montar_conversa(self, parent: Optional[QWidget] = None) -> QWidget:
+        """Painel de conversa ativa: cabeçalho, painel da sessão, área de mensagens e caixa de entrada."""
+        conversa = QWidget(parent)
         layout = QVBoxLayout(conversa)
         layout.setContentsMargins(18, 14, 18, 14)
         layout.setSpacing(10)
@@ -213,12 +253,52 @@ class JanelaPrincipal(QMainWindow):
         QShortcut(QKeySequence("Ctrl+N"), self).activated.connect(self._novo_chat)
         QShortcut(QKeySequence("F2"), self).activated.connect(self._renomear)
 
-    # ------------------------------------------------------------------ lista de chats
+    # ------------------------------------------------------------------ início, blocos e lista de chats
     def _abrir_chat_inicial(self) -> None:
-        """Ao abrir o app: volta ao último chat usado ou, se não há nenhum, cria um chat novo."""
-        if self.chats.restaurar_ultimo() is None:
+        """Ao abrir o app: restaura o último chat se houver conversas, ou cria o primeiro chat."""
+        if not self.chats.listar():
             self.chats.novo_chat()
+        else:
+            self.chats.restaurar_ultimo()
+        self._mostrar_conversa()
         self._renderizar_chat()
+
+    def _exibir_tela_inicial(self) -> None:
+        """Monta os bloquinhos das conversas existentes e exibe a tela inicial."""
+        if self._ocupado:
+            return
+        self._recarregar_lista()
+        itens = []
+        for chat in self.chats.listar():
+            msgs = self.chats.mensagens(chat.id)
+            ultima = msgs[-1].conteudo.strip().replace("\n", " ") if msgs else "Sem mensagens ainda."
+            if len(ultima) > 90:
+                ultima = ultima[:89].rstrip() + "…"
+            data_fmt = chat.atualizado_em.strftime("%d/%m %H:%M") if getattr(chat, "atualizado_em", None) else ""
+            itens.append((chat.id, chat.titulo, ap.selo_do_modo(chat.modo), ultima, data_fmt))
+        self.tela_inicio.preencher(itens)
+        self._mostrar_inicio()
+
+    def _abrir_conversa_por_bloco(self, chat_id: int) -> None:
+        """Abre a conversa escolhida com duplo clique em um bloquinho."""
+        if self._ocupado:
+            return
+        try:
+            self.chats.abrir_chat(chat_id)
+        except ChatNaoEncontrado:
+            self._exibir_tela_inicial()
+            return
+        self._mostrar_conversa()
+        self._renderizar_chat()
+        self.entrada.setFocus()
+
+    def _ao_duplo_clique_lista(self, item: QListWidgetItem) -> None:
+        """Duplo clique em um item da lista lateral também abre a conversa na área principal."""
+        if item is None or self._ocupado:
+            return
+        chat_id = item.data(Qt.ItemDataRole.UserRole)
+        if chat_id is not None:
+            self._abrir_conversa_por_bloco(int(chat_id))
 
     def _recarregar_lista(self) -> None:
         """Refaz a lista lateral a partir do banco e seleciona o chat atual, sem disparar o sinal de troca."""
@@ -237,7 +317,7 @@ class JanelaPrincipal(QMainWindow):
         self.lista.blockSignals(False)
 
     def _ao_mudar_linha(self, linha: int) -> None:
-        """O usuário clicou em outro chat da lista (ignorado enquanto um turno está em andamento)."""
+        """O usuário selecionou outro chat na lista (ignorado enquanto um turno está em andamento)."""
         item = self.lista.item(linha) if linha >= 0 else None
         if item is None or self._ocupado:
             return
@@ -245,7 +325,8 @@ class JanelaPrincipal(QMainWindow):
             self.chats.abrir_chat(item.data(Qt.ItemDataRole.UserRole))
         except ChatNaoEncontrado:
             pass  # o chat sumiu; _renderizar_chat mostra o chat atual que sobrou
-        self._renderizar_chat()
+        if not self._mostrando_inicio:
+            self._renderizar_chat()
 
     def _menu_da_lista(self, posicao: QPoint) -> None:
         """Menu do botão direito na lista: renomear ou excluir o chat sob o cursor."""
@@ -253,6 +334,7 @@ class JanelaPrincipal(QMainWindow):
         if item is None or self._ocupado:
             return
         self.chats.abrir_chat(item.data(Qt.ItemDataRole.UserRole))
+        self._mostrar_conversa()
         self._renderizar_chat()
         menu = QMenu(self)
         renomear = menu.addAction("Renomear (F2)")
@@ -268,6 +350,7 @@ class JanelaPrincipal(QMainWindow):
         if self._ocupado:
             return
         self.chats.novo_chat()
+        self._mostrar_conversa()
         self._renderizar_chat()
         self.entrada.setFocus()
 
@@ -290,7 +373,10 @@ class JanelaPrincipal(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "Renomear chat", str(exc))
             return
-        self._renderizar_chat()
+        if self._mostrando_inicio:
+            self._exibir_tela_inicial()
+        else:
+            self._renderizar_chat()
 
     def _excluir(self) -> None:
         """Exclui o chat atual, depois de confirmar. Se a lista ficar vazia, cria um chat novo."""
@@ -309,7 +395,13 @@ class JanelaPrincipal(QMainWindow):
         self.chats.excluir(chat.id)
         if self.chats.chat_atual is None and not self.chats.listar():
             self.chats.novo_chat()
-        self._renderizar_chat()
+            self._mostrar_conversa()
+            self._renderizar_chat()
+            return
+        if self._mostrando_inicio:
+            self._exibir_tela_inicial()
+        else:
+            self._renderizar_chat()
 
     # ------------------------------------------------------------------ conversa
     def _chat_ou_novo(self) -> Chat:
@@ -382,6 +474,7 @@ class JanelaPrincipal(QMainWindow):
         """Manda `texto` ao controlador em uma thread e limpa a caixa (o texto volta se o turno falhar)."""
         if self._ocupado:
             return
+        self._mostrar_conversa()
         chat = self._chat_ou_novo()
         nome = chat.estado.get(NOME)
         self._texto_a_restaurar = texto
@@ -442,7 +535,7 @@ class JanelaPrincipal(QMainWindow):
             self._pendentes = []  # o turno acabou: nada mais ficou sem resposta
         self.btn_enviar.setEnabled(True)
         self.btn_enviar.setText("⏹  Parar" if ocupado else "Enviar")
-        for controle in (self.lista, self.btn_novo, self.painel):
+        for controle in (self.lista, self.btn_novo, self.btn_inicio, self.painel):
             controle.setEnabled(not ocupado)
 
     def _ao_salvar(self, salvas: List[MensagemChat], precisa_modelo: bool) -> None:

@@ -98,8 +98,24 @@ class GerenciadorDeChats:
         return self.repositorio.renomear_chat(chat_id, titulo)
 
     def excluir(self, chat_id: int) -> Optional[Chat]:
-        """Exclui o chat. Se era o atual, abre o mais recente que sobrou (ou nenhum) e o devolve."""
+        """Exclui o chat, limpa o cache/dados isolados dele e, se era o atual, abre o mais recente."""
         self.repositorio.excluir_chat(chat_id)
+        try:
+            from rpgassistant.services import rag
+
+            rag.limpar_cache_rag(chat_id)
+        except Exception as exc:
+            logger.warning("Falha ao limpar cache RAG do chat %s: %s", chat_id, exc)
+
+        try:
+            pasta_chat = config.settings.chat_dir(chat_id)
+            if pasta_chat.exists():
+                import shutil
+
+                shutil.rmtree(pasta_chat)
+        except Exception as exc:
+            logger.warning("Falha ao remover diretório do chat %s: %s", chat_id, exc)
+
         if self._atual_id == chat_id:
             return self.restaurar_ultimo()
         return self.chat_atual

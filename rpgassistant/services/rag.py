@@ -2,10 +2,10 @@
 RAG: livros, trechos, embeddings e busca (Tomo AI)
 --------------------------------------------------
 Pipeline de recuperação de contexto do assistente:
-1. Leitura dos livros (PDF e Markdown), com busca recursiva em subpastas.
+1. Leitura das fontes (PDF, Markdown e imagens), com busca recursiva em subpastas.
 2. Divisão do texto em trechos (chunking).
 3. Embeddings multilíngues (HuggingFace) e base vetorial local (ChromaDB).
-4. Busca por similaridade, com o rótulo do livro (Core ou Suplemento) em cada trecho.
+4. Busca por similaridade, com o rótulo da fonte e página/seção quando disponível.
 
 As bibliotecas pesadas (LangChain, Chroma, sentence-transformers) só são importadas quando
 usadas, para a aplicação abrir rápido e o restante do código ser testável sem elas.
@@ -17,7 +17,8 @@ import logging
 import os
 import shutil
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, List, Optional, Tuple
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from rpgassistant import config
 from rpgassistant.core.historico import Historico
@@ -40,16 +41,40 @@ BATCH_INDEXACAO: int = 256
 # a ser o melhor resultado de uma busca.
 MIN_LETRAS_POR_TRECHO: int = 20
 
+EXTENSOES_IMAGEM: Tuple[str, ...] = ("png", "jpg", "jpeg", "webp")
+
 # Instâncias carregadas sob demanda e reaproveitadas entre as perguntas
 # (carregar o modelo de embeddings e abrir o Chroma a cada pergunta é lento).
 _embeddings: Optional[Any] = None
 _vector_store: Optional[Any] = None
+_vector_stores: Dict[str, Any] = {}
 
 
-def limpar_cache_rag() -> None:
-    """Reseta as instâncias em memória da base vetorial (útil após reindexar ou em testes)."""
-    global _vector_store
-    _vector_store = None
+def _resolver_pasta_fontes(chat_id: Optional[str | int] = None) -> Path:
+    cfg = config.settings
+    if chat_id is not None:
+        return cfg.chat_fontes_dir(chat_id)
+    return cfg.rulebooks_dir
+
+
+def _resolver_pasta_vectordb(chat_id: Optional[str | int] = None) -> Path:
+    cfg = config.settings
+    if chat_id is not None:
+        return cfg.chat_vectordb_dir(chat_id)
+    return cfg.vectordb_dir
+
+
+def limpar_cache_rag(chat_id: Optional[str | int] = None) -> None:
+    """Reseta as instâncias em memória da base vetorial (geral ou de um chat específico)."""
+    global _vector_store, _vector_stores
+    if chat_id is None:
+        _vector_stores.clear()
+        _vector_store = None
+        return
+    chave = os.path.abspath(str(_resolver_pasta_vectordb(chat_id)))
+    removida = _vector_stores.pop(chave, None)
+    if removida is not None and _vector_store is removida:
+        _vector_store = None
 
 
 def get_embeddings() -> "HuggingFaceEmbeddings":
@@ -66,12 +91,12 @@ def get_embeddings() -> "HuggingFaceEmbeddings":
     return _embeddings
 
 
-def _relatar_arquivos_lidos(documents: "List[Document]") -> None:
+def _relatar_arquivos_lidos(documents: "List[Document]", pasta_fontes: Path) -> None:
     """Informa quantos arquivos foram lidos e quais foram pulados, para uma falha não passar despercebida."""
     lidos = {os.path.abspath(str(d.metadata.get("source", ""))) for d in documents}
-    for extensao in ("pdf", "md"):
+    for extensao in ("pdf", "md", *EXTENSOES_IMAGEM):
         esperados = sorted(
-            os.path.abspath(str(p)) for p in config.settings.rulebooks_dir.rglob(f"*.{extensao}")
+            os.path.abspath(str(p)) for p in pasta_fontes.rglob(f"*.{extensao}")
         )
         if not esperados:
             continue
@@ -86,6 +111,44 @@ def _relatar_arquivos_lidos(documents: "List[Document]") -> None:
             logger.warning("Não foi possível ler: %s", nome)
 
 
+def _carregar_imagens(pasta_fontes: Path) -> "List[Document]":
+    """Extrai texto via OCR de imagens na pasta de fontes, quando dependências estiverem disponíveis."""
+    from langchain_core.documents import Document
+
+    imagens: List[Path] = []
+    for ext in EXTENSOES_IMAGEM:
+        imagens.extend(pasta_fontes.rglob(f"*.{ext}"))
+    if not imagens:
+        return []
+
+    try:
+        from PIL import Image
+        import pytesseract
+    except ImportError:
+        logger.warning(
+            "Encontradas %d imagem(ns) em %s, mas Pillow/pytesseract não estão instalados; pulando OCR.",
+            len(imagens),
+            pasta_fontes,
+        )
+        return []
+
+    docs: List[Document] = []
+    for caminho in sorted(set(imagens)):
+        try:
+            with Image.open(caminho) as img:
+                texto = (pytesseract.image_to_string(img) or "").strip()
+            if texto:
+                docs.append(
+                    Document(
+                        page_content=texto,
+                        metadata={"source": str(caminho), "tipo_fonte": "imagem"},
+                    )
+                )
+        except Exception as exc:
+            logger.warning("Falha ao processar imagem %s: %s", caminho.name, exc)
+    return docs
+
+
 def trecho_tem_texto(documento: Any) -> bool:
     """O trecho tem letras suficientes para valer a pena indexar? ("|", "___" e "> >" não têm.)"""
     conteudo = getattr(documento, "page_content", "") or ""
@@ -98,10 +161,11 @@ def descartar_trechos_sem_texto(trechos: List[Any]) -> Tuple[List[Any], int]:
     return mantidos, len(trechos) - len(mantidos)
 
 
-def build_vector_store() -> "Optional[Chroma]":
+def build_vector_store(chat_id: Optional[str | int] = None) -> "Optional[Chroma]":
     """
-    Lê os livros (PDF e Markdown) da pasta de dados e subpastas, divide em trechos, gera os embeddings
-    e recria a base vetorial no ChromaDB. Devolve None se não houver livros para indexar.
+    Lê as fontes (PDF, Markdown e imagens) da pasta indicada (por chat_id ou global), divide em trechos,
+    gera os embeddings e recria a base vetorial correspondente no ChromaDB. Devolve None se não houver
+    fontes com texto para indexar.
     """
     global _vector_store
     from langchain_chroma import Chroma
@@ -109,22 +173,25 @@ def build_vector_store() -> "Optional[Chroma]":
     from langchain_text_splitters import RecursiveCharacterTextSplitter
 
     cfg = config.settings
-    logger.info("Lendo documentos em: %s", cfg.rulebooks_dir)
+    pasta_fontes = _resolver_pasta_fontes(chat_id)
+    pasta_vectordb = _resolver_pasta_vectordb(chat_id)
 
-    if not cfg.rulebooks_dir.exists():
-        cfg.rulebooks_dir.mkdir(parents=True, exist_ok=True)
-        logger.warning("Pasta %s criada. Adicione os livros em PDF ou Markdown nela.", cfg.rulebooks_dir)
+    logger.info("Lendo documentos em: %s", pasta_fontes)
+
+    if not pasta_fontes.exists():
+        pasta_fontes.mkdir(parents=True, exist_ok=True)
+        logger.warning("Pasta %s criada. Adicione fontes em PDF, Markdown ou imagem nela.", pasta_fontes)
         return None
 
     pdf_loader = DirectoryLoader(
-        str(cfg.rulebooks_dir),
+        str(pasta_fontes),
         glob="**/*.pdf",
         loader_cls=PyPDFLoader,
         recursive=True,
         silent_errors=True,
     )
     md_loader = DirectoryLoader(
-        str(cfg.rulebooks_dir),
+        str(pasta_fontes),
         glob="**/*.md",
         loader_cls=TextLoader,
         loader_kwargs={"encoding": "utf-8"},
@@ -139,11 +206,18 @@ def build_vector_store() -> "Optional[Chroma]":
         except Exception as exc:
             logger.info("Nenhum arquivo %s carregado ou aviso: %s", nome, exc)
 
+    documents.extend(_carregar_imagens(pasta_fontes))
+
+    if chat_id is not None:
+        chat_id_str = str(chat_id)
+        for doc in documents:
+            doc.metadata = {**(doc.metadata or {}), "chat_id": chat_id_str}
+
     if not documents:
-        logger.warning("Nenhum arquivo PDF ou Markdown encontrado na pasta de regras.")
+        logger.warning("Nenhum arquivo PDF, Markdown ou imagem com texto encontrado em %s.", pasta_fontes)
         return None
 
-    _relatar_arquivos_lidos(documents)
+    _relatar_arquivos_lidos(documents, pasta_fontes)
 
     logger.info("Dividindo %d documento(s) em trechos...", len(documents))
     text_splitter = RecursiveCharacterTextSplitter(
@@ -164,11 +238,11 @@ def build_vector_store() -> "Optional[Chroma]":
     logger.info("Carregando o modelo de embeddings...")
     embeddings = get_embeddings()
 
-    if cfg.vectordb_dir.exists():
-        shutil.rmtree(cfg.vectordb_dir)
-    cfg.vectordb_dir.mkdir(parents=True, exist_ok=True)
+    if pasta_vectordb.exists():
+        shutil.rmtree(pasta_vectordb)
+    pasta_vectordb.mkdir(parents=True, exist_ok=True)
 
-    vector_store = Chroma(persist_directory=str(cfg.vectordb_dir), embedding_function=embeddings)
+    vector_store = Chroma(persist_directory=str(pasta_vectordb), embedding_function=embeddings)
     total = len(chunks)
     passo = max(1, int(BATCH_INDEXACAO))
     logger.info("Gerando embeddings e gravando no ChromaDB (pode demorar)...")
@@ -176,24 +250,42 @@ def build_vector_store() -> "Optional[Chroma]":
         vector_store.add_documents(chunks[inicio : inicio + passo])
         logger.info("%d/%d trechos indexados", min(inicio + passo, total), total)
 
-    _vector_store = vector_store
-    logger.info("Base vetorial construída com sucesso!")
+    chave = os.path.abspath(str(pasta_vectordb))
+    _vector_stores[chave] = vector_store
+    if chat_id is None:
+        _vector_store = vector_store
+    logger.info("Base vetorial construída com sucesso em %s!", pasta_vectordb)
     return vector_store
 
 
-def load_vector_store() -> "Optional[Chroma]":
+def load_vector_store(chat_id: Optional[str | int] = None) -> "Optional[Chroma]":
     """
-    Retorna a base vetorial persistida no disco, abrindo-a só na primeira vez.
-    Se a base ainda não existe, devolve None (sem carregar o modelo de embeddings).
+    Retorna a base vetorial persistida no disco para o chat (ou base global se chat_id=None),
+    abrindo-a só na primeira vez. Se a base ainda não existe, devolve None.
     """
     global _vector_store
-    if _vector_store is None:
-        pasta = config.settings.vectordb_dir
+    if chat_id is None and _vector_store is not None:
+        return _vector_store
+
+    pasta = _resolver_pasta_vectordb(chat_id)
+    chave = os.path.abspath(str(pasta))
+    if chave not in _vector_stores:
         if pasta.exists() and any(pasta.iterdir()):
             from langchain_chroma import Chroma
 
-            _vector_store = Chroma(persist_directory=str(pasta), embedding_function=get_embeddings())
-    return _vector_store
+            instancia = Chroma(
+                persist_directory=str(pasta),
+                embedding_function=get_embeddings(),
+            )
+            _vector_stores[chave] = instancia
+            if chat_id is None:
+                _vector_store = instancia
+        else:
+            return None
+    instancia = _vector_stores.get(chave)
+    if chat_id is None:
+        _vector_store = instancia
+    return instancia
 
 
 def rotulo_fonte(source: str) -> str:
@@ -214,7 +306,7 @@ def rotulo_fonte(source: str) -> str:
 
 @dataclass(frozen=True)
 class ResultadoBusca:
-    """Resultado de uma busca nos livros: o contexto montado, as fontes e quão relevante foi o melhor trecho."""
+    """Resultado de uma busca nas fontes: o contexto montado, as fontes e quão relevante foi o melhor trecho."""
 
     contexto: str
     fontes: str
@@ -245,24 +337,31 @@ def _espaco_da_base(db: Any) -> str:
 
 @dataclass(frozen=True)
 class Trecho:
-    """Um trecho de livro devolvido pela busca, com o quanto ele se parece com a pergunta."""
+    """Um trecho devolvido pela busca, com o quanto ele se parece com a pergunta."""
 
     texto: str
-    fonte: str  # rótulo do livro, com a página quando houver (ex.: "Core | Player's Handbook - pág. 12")
+    fonte: str  # rótulo da fonte, com a página quando houver (ex.: "Livro | ficha_npc - pág. 1")
     similaridade: float  # de 0 a 1
 
 
-def buscar_trechos(query: str, k: Optional[int] = None) -> List[Trecho]:
+def buscar_trechos(
+    query: str,
+    k: Optional[int] = None,
+    chat_id: Optional[str | int] = None,
+) -> List[Trecho]:
     """
-    Busca por similaridade semântica nos livros e devolve os `k` trechos mais parecidos com `query`, do mais
-    para o menos parecido (lista vazia se nada for encontrado). `k` padrão: top_k_assistente.
-    Levanta BaseVaziaError se os livros ainda não foram indexados. Qualquer outra falha (Chroma, modelo
-    de embeddings, disco) também é levantada.
+    Busca por similaridade semântica nas fontes e devolve os `k` trechos mais parecidos com `query`,
+    do mais para o menos parecido (lista vazia se nada for encontrado). `k` padrão: top_k_assistente.
+    Levanta BaseVaziaError se a base ainda não foi indexada.
     """
     limite_k = max(1, int(k if k is not None else config.settings.top_k_assistente))
-    db = load_vector_store()
+    db = load_vector_store(chat_id=chat_id)
     if not db:
-        raise BaseVaziaError("A base de livros ainda não foi indexada. Rode: python -m rpgassistant.indexar")
+        if chat_id is not None:
+            raise BaseVaziaError(
+                "A base de fontes ainda não foi indexada para este chat. Adicione fontes e rode a indexação."
+            )
+        raise BaseVaziaError("A base de livros ainda não foi indexada. Rode: python -m rpgassistant.indexar")\
 
     pares = db.similarity_search_with_score(query, k=limite_k)
     if not pares:
@@ -281,14 +380,17 @@ def buscar_trechos(query: str, k: Optional[int] = None) -> List[Trecho]:
     return trechos
 
 
-def buscar_contexto(query: str, k: Optional[int] = None) -> ResultadoBusca:
+def buscar_contexto(
+    query: str,
+    k: Optional[int] = None,
+    chat_id: Optional[str | int] = None,
+) -> ResultadoBusca:
     """
-    Busca por similaridade semântica nos livros. Devolve os trechos mais relevantes (cada um com o
-    rótulo do livro), as fontes e a similaridade do melhor trecho. `k` padrão: top_k_assistente.
-    Levanta BaseVaziaError se os livros ainda não foram indexados. Qualquer outra falha (Chroma, modelo
-    de embeddings, disco) também é levantada: quem precisa que a busca nunca falhe usa `recuperar_contexto`.
+    Busca por similaridade semântica nas fontes. Devolve os trechos mais relevantes (cada um com o
+    rótulo da fonte), as fontes e a similaridade do melhor trecho. `k` padrão: top_k_assistente.
+    Levanta BaseVaziaError se a base ainda não foi indexada.
     """
-    trechos = buscar_trechos(query, k)
+    trechos = buscar_trechos(query, k, chat_id=chat_id)
     if not trechos:
         return ResultadoBusca("Nenhum trecho relevante encontrado.", "Desconhecido", None, 0)
 
@@ -302,14 +404,17 @@ def buscar_contexto(query: str, k: Optional[int] = None) -> ResultadoBusca:
     return ResultadoBusca(contexto, ", ".join(fontes_encontradas), melhor, len(trechos))
 
 
-def recuperar_contexto(query: str, k: Optional[int] = None) -> Tuple[str, str]:
+def recuperar_contexto(
+    query: str,
+    k: Optional[int] = None,
+    chat_id: Optional[str | int] = None,
+) -> Tuple[str, str]:
     """
     Como `buscar_contexto`, mas devolve só (contexto, fontes) e NUNCA levanta erro: se os livros não puderem
-    ser consultados, o próprio contexto avisa e a conversa segue sem trechos de regras. Usada pelo Mestre, que
-    não recusa perguntas e não pode perder um turno por causa da busca.
+    ser consultados, o próprio contexto avisa e a conversa segue sem trechos de regras.
     """
     try:
-        resultado = buscar_contexto(query, k)
+        resultado = buscar_contexto(query, k, chat_id=chat_id)
     except BaseVaziaError:
         return "⚠️ Base vetorial não inicializada. Execute a indexação dos manuais.", "Nenhuma fonte"
     except Exception as exc:

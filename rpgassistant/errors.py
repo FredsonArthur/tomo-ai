@@ -20,6 +20,16 @@ class RPGAssistantError(Exception):
         self.codigo = codigo
 
 
+class BancoDeDadosError(RPGAssistantError):
+    """Falha ao abrir, inicializar ou acessar o banco de dados de chats."""
+
+    def __init__(
+        self,
+        mensagem: str = "Não foi possível abrir ou acessar o banco de dados de chats.",
+    ) -> None:
+        super().__init__(mensagem, codigo="banco_de_dados")
+
+
 class BaseVaziaError(RPGAssistantError):
     """A base de livros ainda não foi indexada ou não contém trechos."""
 

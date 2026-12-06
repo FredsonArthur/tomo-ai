@@ -22,7 +22,6 @@ def _garantir_pastas_agente(diretorio_base: Path) -> None:
 def _construir_coordenador_agente(diretorio_base: Path) -> Any:
     """Monta o CoordenadorAgente conectado aos serviços locais de RAG e Ollama."""
     from rpgassistant.core.runtime import criar_coordenador_padrao
-    from rpgassistant.services.agent_llm import criar_provedor_ollama
 
     def _buscador_rag(consulta: str, livro: Optional[str] = None) -> Dict[str, Any]:
         from rpgassistant.services import rag
@@ -47,7 +46,14 @@ def _construir_coordenador_agente(diretorio_base: Path) -> Any:
                 return saida if isinstance(saida, str) else str(saida)
         return '{"resposta": "Serviço LLM indisponível no momento."}'
 
-    provedor = criar_provedor_ollama(_gerar_ollama)
+    provedor: Any = _gerar_ollama
+    try:
+        from rpgassistant.services.agent_llm import criar_provedor_ollama  # type: ignore[import-not-found]
+
+        provedor = criar_provedor_ollama(_gerar_ollama)
+    except ImportError:
+        pass
+
     return criar_coordenador_padrao(
         buscador=_buscador_rag,
         provedor_decisao=provedor,
@@ -89,7 +95,7 @@ def main() -> int:
     from PySide6.QtWidgets import QApplication, QMessageBox
 
     from rpgassistant.core.chats import GerenciadorDeChats
-    from rpgassistant.errors import BancoDeDadosError
+    from rpgassistant.errors import BancoDeDadosError, RPGAssistantError
     from rpgassistant.ui.janela import JanelaPrincipal
 
     app = QApplication(sys.argv)
@@ -97,7 +103,7 @@ def main() -> int:
 
     try:
         gerenciador = GerenciadorDeChats.abrir()
-    except BancoDeDadosError as e:
+    except (BancoDeDadosError, RPGAssistantError, OSError, RuntimeError, ValueError) as e:
         print(f"ERRO: {e}", file=sys.stderr)
         QMessageBox.critical(None, "Banco de chats", str(e))
         return 1

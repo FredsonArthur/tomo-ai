@@ -1,23 +1,11 @@
-# RPG Tabletop AI Assistant
-# Use o Python 3.10 a 3.13 (recomendado: 3.12). Versões mais novas podem não ter pacotes prontos.
-# Instalação (veja o README): instale o PyTorch para CPU antes, depois rode
-#   pip install -r requirements.txt
-#
-# Os números abaixo são versões MÍNIMAS: o pip instala as mais novas que encontrar. Para reproduzir
-# exatamente o ambiente em que o projeto foi testado, use o requirements-lock.txt (versões exatas).
-
-# Interface
 PySide6>=6.6.0
-
-# LLM local
 ollama>=0.3.0
-
-# RAG: leitura, divisão em trechos, embeddings e banco vetorial
+numpy>=2.0.0,<3.0.0
+chromadb>=1.0.0
+sentence-transformers>=3.0.0
 langchain-core>=0.3.0
 langchain-community>=0.3.0
 langchain-text-splitters>=0.3.0
 langchain-huggingface>=0.1.0
 langchain-chroma>=0.1.2
-sentence-transformers>=3.0.0
-chromadb>=0.5.0
 pypdf>=4.0.0

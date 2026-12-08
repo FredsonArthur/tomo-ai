@@ -2,7 +2,7 @@
 Modo Mestre: IA como Mestre de treino (UC04, UC05, UC06 — Tomo AI)
 ------------------------------------------------------------------
 A IA conduz uma aventura solo (One-on-One), processa as ações do jogador, pede testes de
-dados com base nas regras (RAG) e gerencia combates.
+dados com base nas fontes da conversa (RAG) e gerencia combates.
 
 Para o combate ser confiável, o módulo não depende só da memória do modelo:
 - Dados: os sorteios dos monstros vêm de uma "bandeja" rolada em Python (rpgassistant/services/dados.py).
@@ -13,8 +13,9 @@ Para o combate ser confiável, o módulo não depende só da memória do modelo:
 
 from __future__ import annotations
 
+import inspect
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from rpgassistant import config
 from rpgassistant.core.historico import Historico, Mensagem, janela_historico
@@ -97,25 +98,50 @@ def ocultar_linha_estado(texto: str) -> str:
     return atual
 
 
+def _chamar_recuperar_contexto(
+    recuperar_fn: Callable[..., Any],
+    consulta: str,
+    k: int,
+    chat_id: Optional[str | int] = None,
+) -> Tuple[str, str]:
+    """Chama `recuperar_contexto` passando `chat_id` apenas quando informado e suportado."""
+    if chat_id is None:
+        return recuperar_fn(consulta, k=k)
+    try:
+        params = inspect.signature(recuperar_fn).parameters
+    except (TypeError, ValueError):
+        return recuperar_fn(consulta, k=k, chat_id=chat_id)
+
+    aceita_chat_id = "chat_id" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+    if aceita_chat_id:
+        return recuperar_fn(consulta, k=k, chat_id=chat_id)
+    return recuperar_fn(consulta, k=k)
+
+
 def _preparar_turno(
     user_input: str,
     scenario: str,
     character: str,
     chat_history: Historico,
     estado: str,
+    chat_id: Optional[str | int] = None,
 ) -> Tuple[List[Mensagem], str]:
-    """Busca nos livros, sorteia os dados e monta as mensagens do turno. Retorna (mensagens, fontes)."""
+    """Busca nas fontes da conversa, sorteia os dados e monta as mensagens do turno. Retorna (mensagens, fontes)."""
     cenario_limpo = (scenario or "").strip() or CENARIOS[0]
     ficha_limpa = (character or "").strip() or FICHA_GENERICA
     entrada_limpa = (user_input or "").strip()
 
-    # 1. Busca nos livros usando a ação do jogador + o fim da última fala do Mestre
-    contexto, fontes = rag.recuperar_contexto(
+    # 1. Busca nas fontes da conversa usando a ação do jogador + o fim da última fala do Mestre
+    contexto, fontes = _chamar_recuperar_contexto(
+        rag.recuperar_contexto,
         montar_consulta(entrada_limpa, chat_history),
         k=config.settings.top_k_mestre,
+        chat_id=chat_id,
     )
 
-    # 2. Prompt do sistema: sessão, estado de combate, dados sorteados e contexto das regras
+    # 2. Prompt do sistema: sessão, estado de combate, dados sorteados e contexto das fontes
     system_prompt = MASTER_PROMPT.format(
         scenario=cenario_limpo,
         character=ficha_limpa,
@@ -138,17 +164,26 @@ def run_master_turn_stream(
     character: str,
     chat_history: Historico,
     estado: str = "",
+    chat_id: Optional[str | int] = None,
 ) -> Tuple[llm.RespostaEmStream, str]:
     """
     Processa um turno do Mestre virtual e devolve (stream, fontes): a fala chega em streaming.
 
     chat_history: mensagens anteriores, SEM a mensagem atual (user_input).
     estado: estado de combate vigente (a linha [ESTADO] do turno anterior), ou "".
+    chat_id: identificador da conversa para consultar apenas as fontes dela.
     Levanta OllamaError se a LLM local estiver indisponível.
     Quando o stream terminar, passe `stream.texto` para extrair_estado() para separar a fala
     do novo estado; durante o streaming, use ocultar_linha_estado() para exibir o texto.
     """
-    messages, fontes = _preparar_turno(user_input, scenario, character, chat_history, estado)
+    messages, fontes = _preparar_turno(
+        user_input,
+        scenario,
+        character,
+        chat_history,
+        estado,
+        chat_id=chat_id,
+    )
     return llm.chat_llm_stream(messages, temperature=config.settings.temperatura_mestre), fontes
 
 

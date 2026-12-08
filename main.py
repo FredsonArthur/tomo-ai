@@ -23,14 +23,26 @@ def _construir_coordenador_agente(diretorio_base: Path) -> Any:
     """Monta o CoordenadorAgente conectado aos serviços locais de RAG e Ollama."""
     from rpgassistant.core.runtime import criar_coordenador_padrao
 
+    coordenador_ref: Dict[str, Any] = {"instancia": None}
+
     def _buscador_rag(consulta: str, livro: Optional[str] = None) -> Dict[str, Any]:
         from rpgassistant.services import rag
+
+        coord = coordenador_ref.get("instancia")
+        chat_id_ativo = getattr(coord, "chat_id_atual", None) if coord is not None else None
 
         # Compatível com diferentes assinaturas internas do serviço RAG
         for nome_fn in ("buscar_trechos", "buscar", "consultar"):
             fn = getattr(rag, nome_fn, None)
             if callable(fn):
-                resultado = fn(consulta)
+                try:
+                    sig = inspect.signature(fn)
+                    if "chat_id" in sig.parameters:
+                        resultado = fn(consulta, chat_id=chat_id_ativo)
+                    else:
+                        resultado = fn(consulta)
+                except (TypeError, ValueError):
+                    resultado = fn(consulta)
                 if isinstance(resultado, dict):
                     return resultado
                 return {"trechos": resultado, "fontes": [livro] if livro else []}
@@ -54,11 +66,13 @@ def _construir_coordenador_agente(diretorio_base: Path) -> Any:
     except ImportError:
         pass
 
-    return criar_coordenador_padrao(
+    coordenador = criar_coordenador_padrao(
         buscador=_buscador_rag,
         provedor_decisao=provedor,
         diretorio_base=diretorio_base,
     )
+    coordenador_ref["instancia"] = coordenador
+    return coordenador
 
 
 def _criar_controlador(gerenciador: Any, coordenador: Any) -> Any:

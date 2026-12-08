@@ -1,17 +1,18 @@
 """
 Modo Assistente (UC01, UC02, UC03 — Tomo AI)
 --------------------------------------------
-Responde dúvidas de regras e lore, e cria conteúdo (NPCs, encontros, itens), apenas com o que está nos
-livros da base vetorial (veja core/policy.py), com memória da conversa.
+Responde dúvidas de regras e lore, e cria conteúdo (NPCs, encontros, itens), apenas com o que está nas
+fontes da base vetorial da conversa (veja core/policy.py), com memória da conversa.
 
-Fluxo: `preparar` reescreve a pergunta com o histórico, busca nos livros e aplica a barreira de
-relevância; `iniciar_stream` chama o modelo para as perguntas que passaram.
+Fluxo: `preparar` reescreve a pergunta com o histórico, busca nas fontes da conversa e aplica a barreira
+de relevância; `iniciar_stream` chama o modelo para as perguntas que passaram.
 """
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from rpgassistant import config
 from rpgassistant.core import policy
@@ -22,7 +23,7 @@ from rpgassistant.services.prompts import LIVROS_PROMPT
 
 @dataclass(frozen=True)
 class Consulta:
-    """Uma pergunta já pesquisada nos livros, pronta para o modelo (ou já recusada, sem chamá-lo)."""
+    """Uma pergunta já pesquisada nas fontes da conversa, pronta para o modelo (ou já recusada, sem chamá-lo)."""
 
     pergunta: str
     consulta_busca: str  # a pergunta reescrita usada na busca
@@ -61,19 +62,47 @@ def _recortar_historico_assistente(historico: Historico) -> List[Mensagem]:
     ]
 
 
+def _chamar_buscar_contexto(
+    buscar_fn: Callable[..., Any],
+    consulta: str,
+    k: int,
+    chat_id: Optional[str | int] = None,
+) -> Any:
+    """Chama `buscar_contexto` passando `chat_id` apenas quando aceito pela assinatura."""
+    if chat_id is None:
+        return buscar_fn(consulta, k=k)
+    try:
+        params = inspect.signature(buscar_fn).parameters
+    except (TypeError, ValueError):
+        return buscar_fn(consulta, k=k, chat_id=chat_id)
+
+    aceita_chat_id = "chat_id" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+    if aceita_chat_id:
+        return buscar_fn(consulta, k=k, chat_id=chat_id)
+    return buscar_fn(consulta, k=k)
+
+
 def preparar(
     pergunta: str,
     historico: Optional[Historico] = None,
     prompt_template: str = LIVROS_PROMPT,
+    chat_id: Optional[str | int] = None,
 ) -> Consulta:
     """
-    Reescreve a pergunta com o histórico, busca nos livros e aplica a barreira de relevância.
-    Levanta BaseVaziaError se os livros ainda não foram indexados. Não chama o modelo para responder.
+    Reescreve a pergunta com o histórico, busca nas fontes da conversa e aplica a barreira de relevância.
+    Levanta BaseVaziaError se a base da conversa ainda não foi indexada. Não chama o modelo para responder.
     """
     texto_pergunta = (pergunta or "").strip()
     hist_base = list(historico or [])
     consulta_busca = rag.reescrever_pergunta(texto_pergunta, hist_base)
-    resultado = rag.buscar_contexto(consulta_busca, k=config.settings.top_k_assistente)
+    resultado = _chamar_buscar_contexto(
+        rag.buscar_contexto,
+        consulta_busca,
+        k=config.settings.top_k_assistente,
+        chat_id=chat_id,
+    )
 
     minimo = config.settings.relevancia_minima
     if not policy.avaliar_relevancia(resultado.melhor_similaridade, minimo):
@@ -111,16 +140,25 @@ def iniciar_stream(consulta: Consulta) -> llm.RespostaEmStream:
     )
 
 
-def buscar_para_ferramenta(consulta: str, livro: Optional[str] = None) -> Dict[str, Any]:
+def buscar_para_ferramenta(
+    consulta: str,
+    livro: Optional[str] = None,
+    chat_id: Optional[str | int] = None,
+) -> Dict[str, Any]:
     """
-    Adaptador para ferramentas agênticas (ex.: `buscar_regras_e_lore`) consultarem os livros
-    respeitando o limiar de relevância configurado.
+    Adaptador para ferramentas agênticas (ex.: `buscar_regras_e_lore`) consultarem as fontes
+    da conversa respeitando o limiar de relevância configurado.
     """
     termo = (consulta or "").strip()
     if livro and livro.strip():
         termo = f"{termo} (livro: {livro.strip()})"
 
-    resultado = rag.buscar_contexto(termo, k=config.settings.top_k_assistente)
+    resultado = _chamar_buscar_contexto(
+        rag.buscar_contexto,
+        termo,
+        k=config.settings.top_k_assistente,
+        chat_id=chat_id,
+    )
     minimo = config.settings.relevancia_minima
     relevante = policy.avaliar_relevancia(resultado.melhor_similaridade, minimo)
     return {

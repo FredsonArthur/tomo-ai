@@ -2,7 +2,7 @@
 Controlador de chat (Tomo AI)
 -----------------------------
 Toda a lógica de uma conversa, sem interface: escolher o modo na primeira mensagem, configurar a
-aventura ou o personagem, responder em cada modo (Assistente "só os livros", Mestre, Jogador, ou
+aventura ou o personagem, responder em cada modo (Assistente "só as fontes", Mestre, Jogador, ou
 fluxo agêntico com ferramentas e confirmação humana), gerar o feedback e salvar tudo no banco.
 
 O resultado de cada ação é um `Turno`. Mensagens que não precisam do modelo (avisos, recusas,
@@ -65,7 +65,7 @@ AJUDA_CHAT = """**Como usar**
 
 _MSG_MODO_ATIVADO = {
     MODO_ASSISTENTE: "Modo **Assistente** ativado. Pergunte sobre regras e lore, ou peça NPCs, encontros e itens. "
-                     "Respondo apenas com o que está nos livros que tenho.",
+                     "Respondo apenas com o que está nas fontes desta conversa.",
     MODO_MESTRE: "Modo **Mestre** ativado. Escolha o cenário e a sua ficha para eu abrir a aventura.",
     MODO_JOGADOR: "Modo **Jogador** ativado. Defina o personagem que vou interpretar e o perfil de jogador.",
 }
@@ -346,12 +346,12 @@ class ControladorDeChat:
         return self._local(chat.id, (PAPEL_USUARIO, texto, TIPO_AVISO),
                            (PAPEL_ASSISTENTE, _MSG_MODO_ATIVADO[escolha.modo], TIPO_AVISO))
 
-    # ---------- Assistente: só os livros ----------
+    # ---------- Assistente: só as fontes da conversa ----------
     def _assistente(self, chat: Chat, texto: str) -> Turno:
-        """Pergunta de regras: busca nos livros, recusa se não for relevante e, se passar, responde em streaming."""
+        """Pergunta de regras/lore: busca nas fontes da conversa, recusa se não for relevante e, se passar, responde em streaming."""
         historico = self.chats.historico_para_llm(chat.id)
         try:
-            consulta = assistente.preparar(texto, historico)
+            consulta = assistente.preparar(texto, historico, chat_id=chat.id)
         except BaseVaziaError as e:
             return self._local(chat.id, (PAPEL_USUARIO, texto, TIPO_AVISO), (PAPEL_ASSISTENTE, str(e), TIPO_AVISO))
         except RPGAssistantError:
@@ -359,9 +359,9 @@ class ControladorDeChat:
         except ImportError:
             raise
         except Exception as e:
-            logger.warning("Falha ao consultar os livros para o Assistente: %s", e, exc_info=True)
+            logger.warning("Falha ao consultar as fontes para o Assistente: %s", e, exc_info=True)
             raise BuscaNosLivrosError(
-                f"Não consegui consultar os livros agora ({type(e).__name__}: {e}). "
+                f"Não consegui consultar as fontes agora ({type(e).__name__}: {e}). "
                 "Confira a instalação com: python -m rpgassistant.diagnostico"
             ) from e
 
@@ -401,7 +401,7 @@ class ControladorDeChat:
         personagem = personagem.strip() or mestre.FICHA_GENERICA
         pedido = (f"Quero começar a aventura no cenário '{cenario}' com meu personagem '{personagem}'. "
                   "Dê a introdução imersiva e faça a primeira pergunta de ação.")
-        stream, fontes = mestre.run_master_turn_stream(pedido, cenario, personagem, [], "")
+        stream, fontes = mestre.run_master_turn_stream(pedido, cenario, personagem, [], "", chat_id=chat_id)
 
         def concluir(bruto: str) -> MensagemChat:
             fala, estado = mestre.extrair_estado(bruto, "")
@@ -421,7 +421,13 @@ class ControladorDeChat:
         usuario = self.chats.registrar(chat.id, PAPEL_USUARIO, texto)
         with self._desfazer_pergunta_se_falhar(usuario):
             stream, fontes = mestre.run_master_turn_stream(
-                texto, estado[CENARIO], estado[PERSONAGEM], historico, estado.get(ESTADO_COMBATE, ""))
+                texto,
+                estado[CENARIO],
+                estado[PERSONAGEM],
+                historico,
+                estado.get(ESTADO_COMBATE, ""),
+                chat_id=chat.id,
+            )
 
         def concluir(bruto: str) -> MensagemChat:
             fala, novo_estado = mestre.extrair_estado(bruto, estado.get(ESTADO_COMBATE, ""))

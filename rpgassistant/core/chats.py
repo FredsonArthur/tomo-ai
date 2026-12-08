@@ -8,6 +8,7 @@ qualquer momento não perde nada. Não conhece a interface gráfica.
 
 from __future__ import annotations
 
+import shutil
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Union
@@ -110,16 +111,15 @@ class GerenciadorDeChats:
         try:
             pasta_chat = config.settings.chat_dir(chat_id)
             if pasta_chat.exists():
-                import shutil
-
                 shutil.rmtree(pasta_chat)
         except Exception as exc:
-            logger.warning("Falha ao remover diretório do chat %s: %s", chat_id, exc)
+            logger.warning("Falha ao remover diretório de dados do chat %s: %s", chat_id, exc)
 
         if self._atual_id == chat_id:
-            return self.restaurar_ultimo()
+            restantes = self.listar()
+            self._atual_id = restantes[0].id if restantes else None
         return self.chat_atual
-
+    
     # ---------- modo, título e estado ----------
     def definir_modo(self, chat_id: int, modo: str) -> Chat:
         """Define o modo do chat. Só pode ser escolhido uma vez: repetir o mesmo modo não faz nada."""

@@ -42,6 +42,12 @@ class CoordenadorAgente:
         self.agente = agente
         self.registrador = registrador
         self.incluir_trajetoria_no_texto = incluir_trajetoria_no_texto
+        self._chat_id_atual: Optional[int] = None
+
+    @property
+    def chat_id_atual(self) -> Optional[int]:
+        """Retorna o chat_id ativo durante o turno ou confirmação em execução."""
+        return self._chat_id_atual
 
     def rodar_turno(
         self,
@@ -52,13 +58,18 @@ class CoordenadorAgente:
         chat_id: Optional[int] = None,
         modo: Optional[str] = None,
     ) -> RespostaTurnoUI:
-        resultado = self.agente.executar(
-            mensagem_usuario=mensagem_usuario,
-            historico=historico,
-            estado_sessao=estado_sessao,
-            modo=modo,
-        )
-        return self._finalizar_resposta(resultado, chat_id=chat_id, modo=modo)
+        anterior = self._chat_id_atual
+        self._chat_id_atual = chat_id
+        try:
+            resultado = self.agente.executar(
+                mensagem_usuario=mensagem_usuario,
+                historico=historico,
+                estado_sessao=estado_sessao,
+                modo=modo,
+            )
+            return self._finalizar_resposta(resultado, chat_id=chat_id, modo=modo)
+        finally:
+            self._chat_id_atual = anterior
 
     def confirmar_acao(
         self,
@@ -72,16 +83,21 @@ class CoordenadorAgente:
         chat_id: Optional[int] = None,
         modo: Optional[str] = None,
     ) -> RespostaTurnoUI:
-        resultado = self.agente.resolver_confirmacao(
-            pendente=pendente,
-            confirmado=confirmado,
-            mensagem_usuario=mensagem_usuario,
-            historico=historico,
-            estado_sessao=estado_sessao,
-            trajetoria_anterior=trajetoria_anterior,
-            modo=modo,
-        )
-        return self._finalizar_resposta(resultado, chat_id=chat_id, modo=modo)
+        anterior = self._chat_id_atual
+        self._chat_id_atual = chat_id
+        try:
+            resultado = self.agente.resolver_confirmacao(
+                pendente=pendente,
+                confirmado=confirmado,
+                mensagem_usuario=mensagem_usuario,
+                historico=historico,
+                estado_sessao=estado_sessao,
+                trajetoria_anterior=trajetoria_anterior,
+                modo=modo,
+            )
+            return self._finalizar_resposta(resultado, chat_id=chat_id, modo=modo)
+        finally:
+            self._chat_id_atual = anterior
 
     def _finalizar_resposta(
         self,

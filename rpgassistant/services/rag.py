@@ -1,10 +1,10 @@
 """
-RAG: livros, trechos, embeddings e busca (Tomo AI)
---------------------------------------------------
+RAG: fontes por conversa, trechos, embeddings e busca (Tomo AI)
+---------------------------------------------------------------
 Pipeline de recuperação de contexto do assistente:
-1. Leitura das fontes (PDF, Markdown e imagens), com busca recursiva em subpastas.
+1. Leitura das fontes da conversa (PDF, Markdown e imagens), com busca recursiva em subpastas.
 2. Divisão do texto em trechos (chunking).
-3. Embeddings multilíngues (HuggingFace) e base vetorial local (ChromaDB).
+3. Embeddings multilíngues (HuggingFace) e base vetorial local por conversa (ChromaDB).
 4. Busca por similaridade, com o rótulo da fonte e página/seção quando disponível.
 
 As bibliotecas pesadas (LangChain, Chroma, sentence-transformers) só são importadas quando
@@ -46,35 +46,33 @@ EXTENSOES_IMAGEM: Tuple[str, ...] = ("png", "jpg", "jpeg", "webp")
 # Instâncias carregadas sob demanda e reaproveitadas entre as perguntas
 # (carregar o modelo de embeddings e abrir o Chroma a cada pergunta é lento).
 _embeddings: Optional[Any] = None
-_vector_store: Optional[Any] = None
 _vector_stores: Dict[str, Any] = {}
+# Gancho de compatibilidade para testes que fazem `patch.object(rag, "_vector_store", ...)`.
+_vector_store: Optional[Any] = None
 
 
-def _resolver_pasta_fontes(chat_id: Optional[str | int] = None) -> Path:
-    cfg = config.settings
-    if chat_id is not None:
-        return cfg.chat_fontes_dir(chat_id)
-    return cfg.rulebooks_dir
+def _resolver_pasta_fontes(chat_id: Optional[str | int] = None) -> Optional[Path]:
+    if chat_id is None:
+        return None
+    return config.settings.chat_fontes_dir(chat_id)
 
 
-def _resolver_pasta_vectordb(chat_id: Optional[str | int] = None) -> Path:
-    cfg = config.settings
-    if chat_id is not None:
-        return cfg.chat_vectordb_dir(chat_id)
-    return cfg.vectordb_dir
+def _resolver_pasta_vectordb(chat_id: Optional[str | int] = None) -> Optional[Path]:
+    if chat_id is None:
+        return None
+    return config.settings.chat_vectordb_dir(chat_id)
 
 
 def limpar_cache_rag(chat_id: Optional[str | int] = None) -> None:
-    """Reseta as instâncias em memória da base vetorial (geral ou de um chat específico)."""
-    global _vector_store, _vector_stores
+    """Reseta as instâncias em memória da base vetorial (de todas as conversas ou de um chat específico)."""
+    global _vector_stores, _vector_store
     if chat_id is None:
         _vector_stores.clear()
         _vector_store = None
         return
-    chave = os.path.abspath(str(_resolver_pasta_vectordb(chat_id)))
-    removida = _vector_stores.pop(chave, None)
-    if removida is not None and _vector_store is removida:
-        _vector_store = None
+    pasta = _resolver_pasta_vectordb(chat_id)
+    if pasta is not None:
+        _vector_stores.pop(os.path.abspath(str(pasta)), None)
 
 
 def get_embeddings() -> "HuggingFaceEmbeddings":
@@ -163,11 +161,14 @@ def descartar_trechos_sem_texto(trechos: List[Any]) -> Tuple[List[Any], int]:
 
 def build_vector_store(chat_id: Optional[str | int] = None) -> "Optional[Chroma]":
     """
-    Lê as fontes (PDF, Markdown e imagens) da pasta indicada (por chat_id ou global), divide em trechos,
-    gera os embeddings e recria a base vetorial correspondente no ChromaDB. Devolve None se não houver
-    fontes com texto para indexar.
+    Lê as fontes (PDF, Markdown e imagens) da pasta da conversa indicada (`chat_id`), divide em trechos,
+    gera os embeddings e cria/recria o banco vetorial próprio daquele chat no ChromaDB.
+    Não cria banco global quando `chat_id` é None e devolve None se não houver fontes com texto.
     """
-    global _vector_store
+    if chat_id is None:
+        logger.info("Base global desativada: informe um chat_id para criar a base vetorial da conversa.")
+        return None
+
     from langchain_chroma import Chroma
     from langchain_community.document_loaders import DirectoryLoader, PyPDFLoader, TextLoader
     from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -175,8 +176,9 @@ def build_vector_store(chat_id: Optional[str | int] = None) -> "Optional[Chroma]
     cfg = config.settings
     pasta_fontes = _resolver_pasta_fontes(chat_id)
     pasta_vectordb = _resolver_pasta_vectordb(chat_id)
+    assert pasta_fontes is not None and pasta_vectordb is not None
 
-    logger.info("Lendo documentos em: %s", pasta_fontes)
+    logger.info("Lendo documentos do chat %s em: %s", chat_id, pasta_fontes)
 
     if not pasta_fontes.exists():
         pasta_fontes.mkdir(parents=True, exist_ok=True)
@@ -208,10 +210,9 @@ def build_vector_store(chat_id: Optional[str | int] = None) -> "Optional[Chroma]
 
     documents.extend(_carregar_imagens(pasta_fontes))
 
-    if chat_id is not None:
-        chat_id_str = str(chat_id)
-        for doc in documents:
-            doc.metadata = {**(doc.metadata or {}), "chat_id": chat_id_str}
+    chat_id_str = str(chat_id)
+    for doc in documents:
+        doc.metadata = {**(doc.metadata or {}), "chat_id": chat_id_str}
 
     if not documents:
         logger.warning("Nenhum arquivo PDF, Markdown ou imagem com texto encontrado em %s.", pasta_fontes)
@@ -238,6 +239,9 @@ def build_vector_store(chat_id: Optional[str | int] = None) -> "Optional[Chroma]
     logger.info("Carregando o modelo de embeddings...")
     embeddings = get_embeddings()
 
+    chave = os.path.abspath(str(pasta_vectordb))
+    _vector_stores.pop(chave, None)
+
     if pasta_vectordb.exists():
         shutil.rmtree(pasta_vectordb)
     pasta_vectordb.mkdir(parents=True, exist_ok=True)
@@ -250,24 +254,27 @@ def build_vector_store(chat_id: Optional[str | int] = None) -> "Optional[Chroma]
         vector_store.add_documents(chunks[inicio : inicio + passo])
         logger.info("%d/%d trechos indexados", min(inicio + passo, total), total)
 
-    chave = os.path.abspath(str(pasta_vectordb))
     _vector_stores[chave] = vector_store
-    if chat_id is None:
-        _vector_store = vector_store
-    logger.info("Base vetorial construída com sucesso em %s!", pasta_vectordb)
+    logger.info("Base vetorial do chat %s construída com sucesso em %s!", chat_id, pasta_vectordb)
     return vector_store
 
 
 def load_vector_store(chat_id: Optional[str | int] = None) -> "Optional[Chroma]":
     """
-    Retorna a base vetorial persistida no disco para o chat (ou base global se chat_id=None),
-    abrindo-a só na primeira vez. Se a base ainda não existe, devolve None.
+    Retorna a base vetorial persistida no disco para o `chat_id` informado, abrindo-a só na primeira vez.
+    Se `_vector_store` estiver injetado em teste, devolve-o diretamente.
+    Se `chat_id` for None ou a base da conversa ainda não existir, devolve None.
     """
-    global _vector_store
-    if chat_id is None and _vector_store is not None:
+    if _vector_store is not None:
         return _vector_store
 
+    if chat_id is None:
+        return None
+
     pasta = _resolver_pasta_vectordb(chat_id)
+    if pasta is None:
+        return None
+
     chave = os.path.abspath(str(pasta))
     if chave not in _vector_stores:
         if pasta.exists() and any(pasta.iterdir()):
@@ -278,30 +285,27 @@ def load_vector_store(chat_id: Optional[str | int] = None) -> "Optional[Chroma]"
                 embedding_function=get_embeddings(),
             )
             _vector_stores[chave] = instancia
-            if chat_id is None:
-                _vector_store = instancia
         else:
             return None
-    instancia = _vector_stores.get(chave)
-    if chat_id is None:
-        _vector_store = instancia
-    return instancia
+    return _vector_stores.get(chave)
 
 
 def rotulo_fonte(source: str) -> str:
-    """
-    Monta o rótulo de um livro a partir do caminho do arquivo, indicando se é Core ou suplemento.
-    Ex.: .../rulebooks/core/Player's Handbook (2024).md -> "Core | Player's Handbook (2024)"
-    """
-    partes = str(source or "").replace("\\", "/").split("/")
-    nome = os.path.splitext(partes[-1])[0] or "Livro"
-    if "rulebooks" in partes:
-        indice = len(partes) - 1 - partes[::-1].index("rulebooks")
-        subpasta = partes[indice + 1] if indice + 1 < len(partes) - 1 else ""
-        tipo = "Core" if subpasta == "core" else "Suplemento"
+    """Monta o rótulo legível de uma fonte a partir do caminho do arquivo."""
+    bruto = str(source or "")
+    normalizado = bruto.replace("\\", "/").lower()
+    partes = bruto.replace("\\", "/").split("/")
+    nome = os.path.splitext(partes[-1])[0] or "Fonte"
+
+    if "/core/" in normalizado:
+        categoria = "Core"
+    elif "/suplements/" in normalizado or "/supplements/" in normalizado:
+        categoria = "Suplemento"
+    elif bruto:
+        categoria = "Livro"
     else:
-        tipo = "Livro"
-    return f"{tipo} | {nome}"
+        categoria = "Fonte"
+    return f"{categoria} | {nome}"
 
 
 @dataclass(frozen=True)
@@ -340,7 +344,7 @@ class Trecho:
     """Um trecho devolvido pela busca, com o quanto ele se parece com a pergunta."""
 
     texto: str
-    fonte: str  # rótulo da fonte, com a página quando houver (ex.: "Livro | ficha_npc - pág. 1")
+    fonte: str  # rótulo da fonte, com a página quando houver (ex.: "Core | PHB - pág. 1")
     similaridade: float  # de 0 a 1
 
 
@@ -350,18 +354,20 @@ def buscar_trechos(
     chat_id: Optional[str | int] = None,
 ) -> List[Trecho]:
     """
-    Busca por similaridade semântica nas fontes e devolve os `k` trechos mais parecidos com `query`,
-    do mais para o menos parecido (lista vazia se nada for encontrado). `k` padrão: top_k_assistente.
-    Levanta BaseVaziaError se a base ainda não foi indexada.
+    Busca por similaridade semântica nas fontes da conversa (`chat_id`) e devolve os `k` trechos mais
+    parecidos com `query`, do mais para o menos parecido. Levanta BaseVaziaError se não houver `chat_id`
+    (a menos que `_vector_store` tenha sido injetado em teste) ou se a base da conversa ainda não tiver sido criada.
     """
     limite_k = max(1, int(k if k is not None else config.settings.top_k_assistente))
     db = load_vector_store(chat_id=chat_id)
     if not db:
-        if chat_id is not None:
+        if chat_id is None:
             raise BaseVaziaError(
-                "A base de fontes ainda não foi indexada para este chat. Adicione fontes e rode a indexação."
+                "Base vetorial não inicializada. Adicione fontes na conversa ou rode `python -m rpgassistant.indexar` para criar a base."
             )
-        raise BaseVaziaError("A base de livros ainda não foi indexada. Rode: python -m rpgassistant.indexar")\
+        raise BaseVaziaError(
+            "Base vetorial não inicializada para esta conversa. Adicione fontes na conversa ou rode `python -m rpgassistant.indexar` para criar a base."
+        )
 
     pares = db.similarity_search_with_score(query, k=limite_k)
     if not pares:
@@ -386,9 +392,9 @@ def buscar_contexto(
     chat_id: Optional[str | int] = None,
 ) -> ResultadoBusca:
     """
-    Busca por similaridade semântica nas fontes. Devolve os trechos mais relevantes (cada um com o
+    Busca por similaridade semântica nas fontes da conversa. Devolve os trechos mais relevantes (cada um com o
     rótulo da fonte), as fontes e a similaridade do melhor trecho. `k` padrão: top_k_assistente.
-    Levanta BaseVaziaError se a base ainda não foi indexada.
+    Levanta BaseVaziaError se a base da conversa ainda não foi indexada.
     """
     trechos = buscar_trechos(query, k, chat_id=chat_id)
     if not trechos:
@@ -410,22 +416,25 @@ def recuperar_contexto(
     chat_id: Optional[str | int] = None,
 ) -> Tuple[str, str]:
     """
-    Como `buscar_contexto`, mas devolve só (contexto, fontes) e NUNCA levanta erro: se os livros não puderem
-    ser consultados, o próprio contexto avisa e a conversa segue sem trechos de regras.
+    Como `buscar_contexto`, mas devolve só (contexto, fontes) e NUNCA levanta erro: se a base da conversa
+    ainda não existir ou não puder ser consultada, o próprio contexto avisa e a conversa segue sem trechos.
     """
     try:
         resultado = buscar_contexto(query, k, chat_id=chat_id)
     except BaseVaziaError:
-        return "⚠️ Base vetorial não inicializada. Execute a indexação dos manuais.", "Nenhuma fonte"
+        return (
+            "⚠️ Base vetorial não inicializada para esta conversa. Adicione fontes e rode a indexação.",
+            "Nenhuma fonte",
+        )
     except Exception as exc:
         logger.warning(
-            "Falha ao consultar os livros; o turno segue sem trechos de regras: %s",
+            "Os trechos desta conversa não puderam ser consultados; o turno segue sem trechos: %s",
             exc,
             exc_info=True,
         )
         return (
-            "⚠️ Os livros não puderam ser consultados agora. Siga a cena sem trechos de regras: se precisar de "
-            "valores de monstros, crie valores simples e coerentes.",
+            "⚠️ Os trechos desta conversa não puderam ser consultados agora. Siga a cena sem trechos de apoio: "
+            "se precisar de valores de monstros ou regras, crie valores simples e coerentes.",
             "Nenhuma fonte",
         )
     return resultado.contexto, resultado.fontes

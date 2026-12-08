@@ -19,7 +19,7 @@ import logging
 from typing import Any, Callable, List, Optional
 
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
+from PySide6.QtGui import QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -47,7 +47,7 @@ from rpgassistant.core.controller import (
     ControladorDeChat,
     Turno,
 )
-from rpgassistant.core.models import Chat, MensagemChat
+from rpgassistant.core.models import PAPEL_SISTEMA, TIPO_AVISO, Chat, MensagemChat
 from rpgassistant.core.modos import MODO_JOGADOR, MODO_MESTRE
 from rpgassistant.errors import ChatNaoEncontrado
 from rpgassistant.modes.jogador import ARQUETIPOS_DISPONIVEIS
@@ -55,7 +55,7 @@ from rpgassistant.ui import apresentacao as ap
 from rpgassistant.ui.dialogos import DialogoJogador, DialogoMestre
 from rpgassistant.ui.estilos import TEMA_ESCURO
 from rpgassistant.ui.widgets import AreaConversa, BolhaMensagem, CaixaDeEntrada, GradeConversas
-from rpgassistant.ui.workers import OllamaThread, TurnoThread
+from rpgassistant.ui.workers import IndexacaoThread, OllamaThread, TurnoThread
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +76,7 @@ class JanelaPrincipal(QMainWindow):
         self._ocupado: bool = False
         self._threads: List[TurnoThread] = []        # guarda as threads até terminarem de verdade
         self._thread_atual: Optional[TurnoThread] = None
+        self._indexacao_thread: Optional[IndexacaoThread] = None
         self._ollama_thread: Optional[OllamaThread] = None
         self._bolha_stream: Optional[BolhaMensagem] = None
         self._estilo_stream: str = ap.ESTILO_ASSISTENTE
@@ -103,7 +104,7 @@ class JanelaPrincipal(QMainWindow):
     # ------------------------------------------------------------------ montagem da tela
     @property
     def ocupado(self) -> bool:
-        """True enquanto um turno está em andamento (a lista e o painel ficam travados)."""
+        """True enquanto um turno ou indexação está em andamento (a lista e o painel ficam travados)."""
         return self._ocupado
 
     def _montar_interface(self) -> None:
@@ -191,7 +192,13 @@ class JanelaPrincipal(QMainWindow):
         self.titulo.setObjectName("titulo")
         self.selo = QLabel("", conversa)
         self.selo.setObjectName("selo")
+        self.btn_fontes = QPushButton("📎 Fontes", conversa)
+        getattr(self.btn_fontes, "setToolTip", lambda _texto: None)(
+            "Adicionar fontes (PDF, Markdown ou imagens) a este chat e indexar"
+        )
+        self.btn_fontes.clicked.connect(self._adicionar_fontes)
         cabecalho.addWidget(self.titulo, 1)
+        cabecalho.addWidget(self.btn_fontes)
         cabecalho.addWidget(self.selo)
 
         # painel da sessão: resumo da aventura/personagem e controles de cada modo
@@ -250,15 +257,24 @@ class JanelaPrincipal(QMainWindow):
 
     def _montar_atalhos(self) -> None:
         """Atalhos de teclado da janela: Ctrl+N (novo chat) e F2 (renomear)."""
+        try:
+            from PySide6.QtGui import QShortcut
+        except ImportError:
+            try:
+                from PySide6.QtWidgets import QShortcut  # type: ignore[no-redef]
+            except ImportError:
+                return
         QShortcut(QKeySequence("Ctrl+N"), self).activated.connect(self._novo_chat)
         QShortcut(QKeySequence("F2"), self).activated.connect(self._renomear)
 
     # ------------------------------------------------------------------ início, blocos e lista de chats
     def _abrir_chat_inicial(self) -> None:
-        """Ao abrir o app: restaura o último chat se houver conversas, ou cria o primeiro chat."""
-        if not self.chats.listar():
+        """Abre a conversa atual (ou cria/restaura uma) e renderiza a tela principal."""
+        if self._ocupado:
+            return
+        if self.chats.chat_atual is None and not self.chats.listar():
             self.chats.novo_chat()
-        else:
+        elif self.chats.chat_atual is None:
             self.chats.restaurar_ultimo()
         self._mostrar_conversa()
         self._renderizar_chat()
@@ -379,7 +395,7 @@ class JanelaPrincipal(QMainWindow):
             self._renderizar_chat()
 
     def _excluir(self) -> None:
-        """Exclui o chat atual, depois de confirmar. Se a lista ficar vazia, cria um chat novo."""
+        """Exclui o chat atual, depois de confirmar. Se a lista ficar vazia, cria um novo chat."""
         chat = self.chats.chat_atual
         if chat is None or self._ocupado:
             return
@@ -393,7 +409,7 @@ class JanelaPrincipal(QMainWindow):
         if resposta != QMessageBox.StandardButton.Yes:
             return
         self.chats.excluir(chat.id)
-        if self.chats.chat_atual is None and not self.chats.listar():
+        if not self.chats.listar():
             self.chats.novo_chat()
             self._mostrar_conversa()
             self._renderizar_chat()
@@ -402,6 +418,72 @@ class JanelaPrincipal(QMainWindow):
             self._exibir_tela_inicial()
         else:
             self._renderizar_chat()
+
+    # ------------------------------------------------------------------ fontes por chat
+    def _adicionar_fontes(self) -> None:
+        """Abre seletor de arquivos e indexa as fontes na pasta isolada do chat atual."""
+        if self._ocupado or (self._indexacao_thread is not None and self._indexacao_thread.isRunning()):
+            return
+        from PySide6.QtWidgets import QFileDialog
+
+        chat = self._chat_ou_novo()
+        arquivos, _ = QFileDialog.getOpenFileNames(
+            self,
+            f"Adicionar fontes ao chat “{chat.titulo}”",
+            "",
+            "Fontes suportadas (*.pdf *.md *.markdown *.txt *.png *.jpg *.jpeg *.webp);;"
+            "PDF (*.pdf);;Markdown (*.md *.markdown);;Imagens (*.png *.jpg *.jpeg *.webp);;Todos os arquivos (*)",
+        )
+        if not arquivos:
+            return
+
+        self._definir_ocupado(True)
+        self.btn_enviar.setEnabled(False)
+        self.btn_enviar.setText("Indexando…")
+        self.statusBar().showMessage(f"Indexando {len(arquivos)} fonte(s) no chat #{chat.id}…")
+
+        thread = IndexacaoThread(chat.id, arquivos, self)
+        thread.concluido.connect(
+            lambda copiados, total_docs, destino, cid=chat.id: self._ao_indexar_fontes_concluido(
+                cid, copiados, total_docs, destino
+            )
+        )
+        thread.falhou.connect(self._ao_indexar_fontes_falhar)
+        thread.finished.connect(self._limpar_thread_indexacao)
+        self._indexacao_thread = thread
+        thread.start()
+
+    def _limpar_thread_indexacao(self) -> None:
+        if self._indexacao_thread is not None:
+            self._indexacao_thread.deleteLater()
+            self._indexacao_thread = None
+
+    def _ao_indexar_fontes_concluido(
+        self, chat_id: int, copiados: int, total_docs: int, _destino: str
+    ) -> None:
+        if self._encerrando:
+            return
+        self._definir_ocupado(False)
+        msg = (
+            f"📚 {copiados} arquivo(s) adicionado(s) e indexado(s) para este chat "
+            f"({total_docs} trecho(s) na base isolada)."
+        )
+        try:
+            self.chats.registrar(chat_id, PAPEL_SISTEMA, msg, TIPO_AVISO)
+        except Exception:
+            logger.debug("Não foi possível registrar o aviso de indexação no chat %s.", chat_id)
+        self.statusBar().showMessage(
+            f"Fontes indexadas no chat #{chat_id} ({total_docs} trecho(s))"
+        )
+        if not self._mostrando_inicio:
+            self._renderizar_chat()
+
+    def _ao_indexar_fontes_falhar(self, erro: str) -> None:
+        if self._encerrando:
+            return
+        self._definir_ocupado(False)
+        self.statusBar().showMessage("Falha ao indexar fontes do chat.")
+        QMessageBox.warning(self, "Indexar fontes", erro)
 
     # ------------------------------------------------------------------ conversa
     def _chat_ou_novo(self) -> Chat:
@@ -535,7 +617,7 @@ class JanelaPrincipal(QMainWindow):
             self._pendentes = []  # o turno acabou: nada mais ficou sem resposta
         self.btn_enviar.setEnabled(True)
         self.btn_enviar.setText("⏹  Parar" if ocupado else "Enviar")
-        for controle in (self.lista, self.btn_novo, self.btn_inicio, self.painel):
+        for controle in (self.lista, self.btn_novo, self.btn_inicio, self.btn_fontes, self.painel):
             controle.setEnabled(not ocupado)
 
     def _ao_salvar(self, salvas: List[MensagemChat], precisa_modelo: bool) -> None:
@@ -698,7 +780,7 @@ class JanelaPrincipal(QMainWindow):
            (por exemplo, está carregando ou lendo o prompt) e não há como interromper a espera. Nesse caso,
            desfaz a pergunta pendente e só então encerra a thread à força. A ordem importa: o desfazer usa
            o banco, e a thread presa está esperando o modelo, sem usar o banco.
-        3. A thread do Ollama não guarda nada, então, se passar do prazo, é encerrada sem mais cuidados.
+        3. As threads de indexação e do Ollama são encerradas com segurança.
         """
         pendentes_descartados = False
         for thread in list(self._threads):
@@ -712,6 +794,10 @@ class JanelaPrincipal(QMainWindow):
             thread.terminate()  # último recurso, aceitável porque o app está fechando
             thread.wait(ESPERA_APOS_TERMINAR_MS)
 
+        if self._indexacao_thread is not None and not self._indexacao_thread.wait(ESPERA_TURNO_MS):
+            self._indexacao_thread.terminate()
+            self._indexacao_thread.wait(ESPERA_APOS_TERMINAR_MS)
+
         if self._ollama_thread is not None and not self._ollama_thread.wait(ESPERA_OLLAMA_MS):
             self._ollama_thread.terminate()
             self._ollama_thread.wait(ESPERA_APOS_TERMINAR_MS)
@@ -722,7 +808,8 @@ class JanelaPrincipal(QMainWindow):
         Depois encerra as threads (veja `_encerrar_threads`) e só então fecha o banco, porque uma thread
         ainda rodando poderia gravar nele.
         """
-        if any(thread.isRunning() for thread in self._threads) and not self._confirmar_fechar():
+        indexando = self._indexacao_thread is not None and self._indexacao_thread.isRunning()
+        if (indexando or any(thread.isRunning() for thread in self._threads)) and not self._confirmar_fechar():
             evento.ignore()  # o usuário desistiu de fechar
             return
         self._encerrando = True  # respostas que chegarem depois de fechar o banco são ignoradas

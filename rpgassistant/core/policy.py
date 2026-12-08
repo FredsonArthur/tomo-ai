@@ -1,7 +1,7 @@
 """
-Política "só os livros" (Tomo AI)
--------------------------------
-O Assistente só responde com o que está nos livros indexados. Há duas barreiras:
+Política "só as fontes da conversa" (Tomo AI)
+---------------------------------------------
+O Assistente só responde com o que está nas fontes indexadas na conversa ativa. Há duas barreiras:
 
 1. Barreira de relevância (antes do modelo): se o melhor trecho encontrado não for parecido o bastante
    com a pergunta, a resposta é a recusa padrão, sem nem chamar o modelo.
@@ -17,7 +17,7 @@ from typing import Optional
 from rpgassistant.core.modos import normalizar
 
 SENTINELA = "NAO_ENCONTRADO"
-RECUSA = "Não consigo responder isso: não encontrei o assunto nos livros que tenho."
+RECUSA = "Não consigo responder isso: não encontrei o assunto nas fontes enviadas para esta conversa."
 
 _SEPARADORES_RE = re.compile(r"[\s\-]+")
 
@@ -33,7 +33,7 @@ def avaliar_relevancia(melhor_similaridade: Optional[float], minimo: float) -> b
 def motivo_da_recusa(melhor_similaridade: Optional[float], minimo: float) -> str:
     """Texto técnico (exibido nas métricas) explicando por que o modelo nem foi chamado."""
     if melhor_similaridade is None:
-        return "Recusado sem chamar o modelo: nenhum trecho encontrado nos livros."
+        return "Recusado sem chamar o modelo: nenhum trecho encontrado nas fontes desta conversa."
     return (
         f"Recusado sem chamar o modelo: o melhor trecho tem similaridade {float(melhor_similaridade):.2f}, "
         f"abaixo do mínimo de {float(minimo):.2f}."

@@ -29,6 +29,7 @@ MANIFEST
 # PyInstaller
 *.manifest
 *.spec
+!tomo-ai.spec
 
 # Installer logs
 pip-log.txt
@@ -139,16 +140,20 @@ cython_debug/
 #.idea/
 
 # ==========================================
-# CUSTOMIZAÇÕES DO PROJETO RPG AI ASSISTANT
+# CUSTOMIZAÇÕES DO PROJETO TOMO AI
 # ==========================================
 
 # Banco de Dados Vetorial do ChromaDB (evita erro de arquivo > 100MB no GitHub)
 data/vectordb/
+data/vectordb_1500/
+data/vectordb_500/
 
-# Conversas salvas do assistente (banco SQLite local)
+# Conversas salvas e bases isoladas por chat (SQLite, ChromaDB e logs locais)
 data/chats.db
 data/chats.db-*
-data/vectordb_1500/dcdc5d6e-bd1a-4b69-ba27-8592028257b4/data_level0.bin
-data/vectordb_1500/chroma.sqlite3
-data/vectordb_500/dcdc5d6e-bd1a-4b69-ba27-8592028257b4/length.bin
-data/vectordb_500/chroma.sqlite3
+data/chats/**/chroma.sqlite3
+data/chats/**/chroma.sqlite3-*
+data/chats/**/data_level0.bin
+data/chats/**/length.bin
+data/chats/**/link_lists.bin
+data/logs/

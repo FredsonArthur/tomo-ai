@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E2235"/>
+      <stop offset="100%" stop-color="#121420"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="24" y="24" width="464" height="464" rx="104" fill="url(#bg)" stroke="#2E3452" stroke-width="8"/>
+
+  <g transform="translate(256, 154)" fill="none" stroke="url(#accent)" stroke-width="11" stroke-linejoin="round" stroke-linecap="round">
+    <polygon points="0,-66 57,-33 57,33 0,66 -57,33 -57,-33"/>
+    <polygon points="0,-36 31,18 -31,18"/>
+    <line x1="0" y1="-66" x2="0" y2="-36"/>
+    <line x1="57" y1="-33" x2="31" y2="18"/>
+    <line x1="-57" y1="-33" x2="-31" y2="18"/>
+    <line x1="57" y1="33" x2="31" y2="18"/>
+    <line x1="-57" y1="33" x2="-31" y2="18"/>
+    <line x1="0" y1="66" x2="31" y2="18"/>
+    <line x1="0" y1="66" x2="-31" y2="18"/>
+  </g>
+
+  <g fill="none" stroke="url(#gold)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 256 276 C 216 254, 152 254, 108 268 L 108 386 C 152 372, 216 372, 256 394"/>
+    <path d="M 256 276 C 296 254, 360 254, 404 268 L 404 386 C 360 372, 296 372, 256 394"/>
+    <line x1="256" y1="276" x2="256" y2="394"/>
+  </g>
+</svg>

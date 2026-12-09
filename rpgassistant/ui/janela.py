@@ -16,6 +16,8 @@ Ao fechar a janela, `closeEvent` encerra as threads com cuidado (veja o comentá
 from __future__ import annotations
 
 import logging
+import sys
+from pathlib import Path
 from typing import Any, Callable, List, Optional
 
 from PySide6.QtCore import QPoint, Qt
@@ -89,6 +91,16 @@ class JanelaPrincipal(QMainWindow):
         self._mostrando_inicio: bool = False
 
         self.setWindowTitle("Tomo AI")
+        base_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
+        icone_path = base_dir / "assets" / "logo.png"
+        if icone_path.exists() and hasattr(self, "setWindowIcon"):
+            try:
+                from PySide6.QtGui import QIcon as _QIcon
+            except ImportError:
+                _QIcon = None  # type: ignore[assignment]
+            if _QIcon is not None:
+                self.setWindowIcon(_QIcon(str(icone_path)))
+
         self.resize(1120, 740)
         self.setStyleSheet(TEMA_ESCURO)
         self._montar_interface()

@@ -8,7 +8,6 @@ from PyInstaller.utils.hooks import (
 
 block_cipher = None
 
-# Coleta metadados exigidos em runtime pelo HuggingFace / Sentence Transformers / ChromaDB
 datas = [
     ("assets", "assets"),
 ]
@@ -32,33 +31,26 @@ for pkg in (
     except Exception:
         pass
 
-# Coleta dados e submódulos de ChromaDB e Sentence Transformers sem puxar lixo desnecessário
+pyside6_datas, pyside6_binaries, pyside6_hidden = collect_all("PySide6")
 chroma_datas, chroma_binaries, chroma_hidden = collect_all("chromadb")
 sbert_datas = collect_data_files("sentence_transformers")
 sbert_hidden = collect_submodules("sentence_transformers")
 
-datas += chroma_datas + sbert_datas
-binaries = list(chroma_binaries)
+datas += pyside6_datas + chroma_datas + sbert_datas
+binaries = list(pyside6_binaries) + list(chroma_binaries)
 
 hiddenimports = [
-    # Interface
-    "PySide6.QtCore",
-    "PySide6.QtGui",
-    "PySide6.QtWidgets",
-    "PySide6.QtSvg",
-    # LangChain / RAG
     "langchain_chroma",
     "langchain_huggingface",
     "langchain_community.document_loaders",
     "langchain_text_splitters",
-    # ChromaDB / SQLite / Sentence Transformers
     "sqlite3",
     "pysqlite3",
     "onnxruntime",
     "tokenizers",
     "huggingface_hub",
     "transformers",
-] + chroma_hidden + sbert_hidden
+] + pyside6_hidden + chroma_hidden + sbert_hidden
 
 excludes = [
     "nvidia",
@@ -105,7 +97,7 @@ exe = EXE(
     upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=False,
+    console=True,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

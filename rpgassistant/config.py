@@ -98,7 +98,7 @@ class Config:
 
     # Ollama. O padrão do Ollama para a janela de contexto é baixo (2048 a 4096 tokens) e, quando o
     # prompt estoura, o início (o prompt do sistema) é cortado. O Llama 3 suporta até 8192.
-    ollama_model: str = "llama3"
+    ollama_model: str = "qwen2.5:3b"
     ollama_num_ctx: int = 8192
 
     # Temperaturas (valores iniciais, a ajustar nos testes)
@@ -173,7 +173,7 @@ class Config:
         pasta = os.getenv("RPG_DATA_DIR")
         return cls(
             data_dir=Path(pasta).expanduser() if pasta else BASE_DIR / "data",
-            ollama_model=os.getenv("OLLAMA_MODEL") or "llama3",
+            ollama_model=os.getenv("OLLAMA_MODEL") or "qwen2.5:3b",
             ollama_num_ctx=_inteiro_do_ambiente("OLLAMA_NUM_CTX", 8192),
             relevancia_minima=_decimal_do_ambiente("RPG_RELEVANCIA_MINIMA", 0.30),
             max_iteracoes_agente=_inteiro_do_ambiente("TOMO_MAX_ITERACOES", 5),

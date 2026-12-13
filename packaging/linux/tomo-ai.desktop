@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Tomo AI
-Comment=Assistente offline de RPG com RAG isolado por conversa
-Exec=/usr/bin/tomo-ai
-Icon=tomo-ai
-Terminal=false
-Categories=Game;RolePlaying;Utility;
-StartupNotify=true

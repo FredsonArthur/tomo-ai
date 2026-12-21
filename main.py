@@ -8,15 +8,102 @@ Se algo der errado na instalação:  python -m rpgassistant.diagnostico
 from __future__ import annotations
 
 import inspect
+import json
+import logging
 import sys
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger("rpgassistant.main")
 
 
 def _garantir_pastas_agente(diretorio_base: Path) -> None:
     """Garante os diretórios usados pelo agente para logs de trajetória e rascunhos."""
     (diretorio_base / "logs").mkdir(parents=True, exist_ok=True)
     (diretorio_base / "rascunhos").mkdir(parents=True, exist_ok=True)
+
+
+def _extrair_conteudo_resposta(resposta: Any) -> str:
+    """Extrai o texto de resposta retornado pelo cliente do Ollama (dict ou objeto)."""
+    if isinstance(resposta, str):
+        return resposta
+    if isinstance(resposta, dict):
+        mensagem = resposta.get("message")
+        if isinstance(mensagem, dict):
+            conteudo = mensagem.get("content", "")
+            return conteudo if isinstance(conteudo, str) else str(conteudo)
+        if mensagem is not None:
+            conteudo = getattr(mensagem, "content", "")
+            return conteudo if isinstance(conteudo, str) else str(conteudo)
+        conteudo = resposta.get("response", resposta.get("content", ""))
+        return conteudo if isinstance(conteudo, str) else str(conteudo)
+
+    mensagem = getattr(resposta, "message", None)
+    if mensagem is not None:
+        if isinstance(mensagem, dict):
+            conteudo = mensagem.get("content", "")
+        else:
+            conteudo = getattr(mensagem, "content", "")
+        return conteudo if isinstance(conteudo, str) else str(conteudo)
+
+    return str(resposta)
+
+
+def _montar_mensagens_de_contexto(entrada: Any) -> List[Dict[str, str]]:
+    """Converte o contexto do AgenteTomo (dict) ou prompt legado (str) em messages."""
+    if not isinstance(entrada, dict):
+        return [{"role": "user", "content": str(entrada)}]
+
+    mensagens: List[Dict[str, str]] = []
+    modo = str(entrada.get("modo") or "assistente")
+    ferramentas = entrada.get("ferramentas") or []
+    observacoes = entrada.get("observacoes") or []
+    exigir_json = bool(entrada.get("exigir_json_valido"))
+
+    instrucoes_sistema = [
+        f"Você é o assistente do Tomo AI no modo '{modo}'. Responda em português de forma clara e objetiva."
+    ]
+    if ferramentas:
+        nomes_ferramentas = [
+            f.get("nome") or f.get("name") or str(f)
+            for f in ferramentas
+            if isinstance(f, dict)
+        ]
+        if nomes_ferramentas:
+            instrucoes_sistema.append(
+                "Ferramentas disponíveis: " + ", ".join(nomes_ferramentas) + "."
+            )
+    if exigir_json:
+        instrucoes_sistema.append(
+            'Se responder diretamente, prefira JSON válido no formato {"resposta": "..."} '
+            'ou {"ferramenta": "<nome>", "argumentos": {...}}.'
+        )
+
+    mensagens.append({"role": "system", "content": " ".join(instrucoes_sistema)})
+
+    memoria = entrada.get("memoria") or {}
+    if isinstance(memoria, dict):
+        for item in memoria.get("mensagens") or []:
+            if isinstance(item, dict) and "content" in item:
+                papel = str(item.get("role") or "user")
+                mensagens.append({"role": papel, "content": str(item["content"])})
+            elif isinstance(item, str) and item.strip():
+                mensagens.append({"role": "user", "content": item.strip()})
+
+    if observacoes:
+        mensagens.append(
+            {
+                "role": "system",
+                "content": "Observações anteriores do turno:\n"
+                + json.dumps(observacoes, ensure_ascii=False),
+            }
+        )
+
+    pergunta = str(entrada.get("mensagem_usuario") or "").strip()
+    if pergunta:
+        mensagens.append({"role": "user", "content": pergunta})
+
+    return mensagens or [{"role": "user", "content": ""}]
 
 
 def _construir_coordenador_agente(diretorio_base: Path) -> Any:
@@ -48,27 +135,48 @@ def _construir_coordenador_agente(diretorio_base: Path) -> Any:
                 return {"trechos": resultado, "fontes": [livro] if livro else []}
         return {"trechos": [], "fontes": []}
 
-    def _gerar_ollama(prompt: str) -> str:
+    def _gerar_ollama(entrada: Any) -> str:
         from rpgassistant.services import llm
+
+        mensagens = _montar_mensagens_de_contexto(entrada)
+        prompt_texto = (
+            str(entrada.get("mensagem_usuario") or "")
+            if isinstance(entrada, dict)
+            else str(entrada)
+        )
 
         for nome_fn in ("gerar_resposta", "gerar", "chamar_ollama"):
             fn = getattr(llm, nome_fn, None)
             if callable(fn):
-                saida = fn(prompt)
-                return saida if isinstance(saida, str) else str(saida)
+                try:
+                    saida = fn(prompt_texto)
+                    return saida if isinstance(saida, str) else str(saida)
+                except Exception as exc:
+                    logger.exception("Falha ao chamar %s em rpgassistant.services.llm", nome_fn)
+                    return json.dumps({"erro": str(exc)}, ensure_ascii=False)
+
+        chat_fn = getattr(llm, "chat_llm", None)
+        if callable(chat_fn):
+            try:
+                sig = inspect.signature(chat_fn)
+                if "temperature" in sig.parameters:
+                    resposta = chat_fn(mensagens, temperature=0)
+                else:
+                    resposta = chat_fn(mensagens)
+            except (TypeError, ValueError):
+                resposta = chat_fn(mensagens)
+            except Exception as exc:
+                logger.exception("Falha ao chamar llm.chat_llm no coordenador do agente")
+                return json.dumps({"erro": str(exc)}, ensure_ascii=False)
+
+            return _extrair_conteudo_resposta(resposta).strip()
+
+        logger.error("Nenhuma função compatível encontrada em rpgassistant.services.llm")
         return '{"resposta": "Serviço LLM indisponível no momento."}'
-
-    provedor: Any = _gerar_ollama
-    try:
-        from rpgassistant.services.agent_llm import criar_provedor_ollama  # type: ignore[import-not-found]
-
-        provedor = criar_provedor_ollama(_gerar_ollama)
-    except ImportError:
-        pass
 
     coordenador = criar_coordenador_padrao(
         buscador=_buscador_rag,
-        provedor_decisao=provedor,
+        provedor_decisao=_gerar_ollama,
         diretorio_base=diretorio_base,
     )
     coordenador_ref["instancia"] = coordenador

@@ -12,6 +12,7 @@ from tests.helpers import BaseTeste, OllamaFalso, pedacos
 
 Mensagem = Dict[str, str]
 MSG: Tuple[Mensagem, ...] = ({"role": "user", "content": "oi"},)
+MODELO_PADRAO = "qwen2.5:3b"
 
 
 class ChatLlmTest(BaseTeste):
@@ -24,7 +25,7 @@ class ChatLlmTest(BaseTeste):
 
         self.assertEqual(resp["message"]["content"], "resposta")
         chamada = falso.chamadas[0]
-        self.assertEqual(chamada["model"], "llama3")
+        self.assertEqual(chamada["model"], MODELO_PADRAO)
         self.assertEqual(chamada["messages"], mensagens)
         self.assertEqual(chamada["options"], {"num_ctx": 8192, "temperature": 0.3})
 
@@ -48,7 +49,7 @@ class ChatLlmTest(BaseTeste):
         with self.assertRaises(OllamaError) as ctx:
             llm.chat_llm(list(MSG), temperature=0.3)
         self.assertIn("fora do ar", str(ctx.exception))
-        self.assertIn("ollama pull llama3", str(ctx.exception))
+        self.assertIn(f"ollama pull {MODELO_PADRAO}", str(ctx.exception))
 
 
 class StreamTest(BaseTeste):

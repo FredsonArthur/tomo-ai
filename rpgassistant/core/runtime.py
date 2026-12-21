@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -14,6 +15,13 @@ from rpgassistant.core.trace_log import (
     RegistradorTrajetoria,
     formatar_trajetoria,
     montar_pedido_confirmacao,
+)
+
+logger = logging.getLogger(__name__)
+
+_MSG_RESPOSTA_VAZIA = (
+    "Não foi possível obter uma resposta válida do modelo para este turno. "
+    "Verifique se o Ollama e o modelo configurado estão ativos."
 )
 
 
@@ -107,7 +115,10 @@ class CoordenadorAgente:
         modo: Optional[str],
     ) -> RespostaTurnoUI:
         if self.registrador is not None:
-            self.registrador.registrar(resultado, chat_id=chat_id, modo=modo)
+            try:
+                self.registrador.registrar(resultado, chat_id=chat_id, modo=modo)
+            except Exception as exc:
+                logger.warning("Falha ao registrar trajetória do agente: %s", exc, exc_info=True)
 
         texto_traj = formatar_trajetoria(resultado)
         texto_conf = (
@@ -119,10 +130,11 @@ class CoordenadorAgente:
         if resultado.aguardando_confirmacao and texto_conf:
             base = texto_conf
         else:
-            base = resultado.resposta
+            resposta_limpa = (resultado.resposta or "").strip()
+            base = resposta_limpa or _MSG_RESPOSTA_VAZIA
 
         if self.incluir_trajetoria_no_texto and base:
-            texto_final = f"{base}\n\n---\n{texto_traj}"
+            texto_final = f"{base}\n\n---\n{texto_traj}" if texto_traj else base
         elif self.incluir_trajetoria_no_texto:
             texto_final = texto_traj
         else:

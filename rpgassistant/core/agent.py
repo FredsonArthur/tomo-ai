@@ -117,9 +117,11 @@ def _interpretar_decisao(bruta: Any) -> Dict[str, Any]:
     elif isinstance(bruta, str):
         dados = _extrair_json_dict(bruta)
         if dados is None:
-            return {"tipo": "resposta", "conteudo": bruta}
+            return {"tipo": "resposta", "conteudo": bruta.strip()}
+    elif bruta is None:
+        return {"tipo": "resposta", "conteudo": ""}
     else:
-        return {"tipo": "resposta", "conteudo": str(bruta)}
+        return {"tipo": "resposta", "conteudo": str(bruta).strip()}
 
     ferramenta = dados.get("ferramenta")
     if isinstance(ferramenta, str) and ferramenta.strip():
@@ -131,7 +133,9 @@ def _interpretar_decisao(bruta: Any) -> Dict[str, Any]:
         }
 
     conteudo = dados.get("resposta") if "resposta" in dados else dados.get("conteudo", "")
-    return {"tipo": "resposta", "conteudo": str(conteudo)}
+    if conteudo is None:
+        conteudo = ""
+    return {"tipo": "resposta", "conteudo": str(conteudo).strip()}
 
 
 def _resumir_resultado(res: ResultadoFerramenta) -> str:
@@ -140,6 +144,23 @@ def _resumir_resultado(res: ResultadoFerramenta) -> str:
     partes = [f"{k}={v}" for k, v in res.dados.items()]
     resumo = ", ".join(partes)
     return resumo[:240] + ("..." if len(resumo) > 240 else "")
+
+
+def _reconstruir_observacoes_anteriores(trajetoria: TrajetoriaExecucao) -> List[Dict[str, Any]]:
+    """Reconstrói observações de passos já concluídos antes de uma pausa de confirmação."""
+    observacoes: List[Dict[str, Any]] = []
+    for passo in trajetoria.passos:
+        if passo.status in {"ok", "erro", "cancelado"}:
+            observacoes.append(
+                {
+                    "ferramenta": passo.ferramenta,
+                    "argumentos": copy.deepcopy(passo.argumentos),
+                    "resultado": copy.deepcopy(passo.resultado)
+                    if passo.resultado is not None
+                    else {"resumo": passo.resumo_resultado},
+                }
+            )
+    return observacoes
 
 
 class AgenteTomo:
@@ -152,13 +173,17 @@ class AgenteTomo:
         *,
         max_iteracoes: int = 5,
         max_mensagens_memoria: int = 12,
+        max_tentativas_vazio: int = 2,
     ) -> None:
         if max_iteracoes < 1:
             raise ValueError("max_iteracoes deve ser maior ou igual a 1.")
+        if max_tentativas_vazio < 1:
+            raise ValueError("max_tentativas_vazio deve ser maior ou igual a 1.")
         self.catalogo = catalogo
         self.provedor_decisao = provedor_decisao
         self.max_iteracoes = max_iteracoes
         self.max_mensagens_memoria = max_mensagens_memoria
+        self.max_tentativas_vazio = max_tentativas_vazio
 
     def executar(
         self,
@@ -204,7 +229,7 @@ class AgenteTomo:
             if trajetoria_anterior is not None
             else TrajetoriaExecucao(max_iteracoes=self.max_iteracoes)
         )
-        observacoes: List[Dict[str, Any]] = []
+        observacoes = _reconstruir_observacoes_anteriores(trajetoria)
 
         indice_passo = len(trajetoria.passos) + 1
         if trajetoria.passos and trajetoria.passos[-1].status == "aguardando_confirmacao":
@@ -263,6 +288,7 @@ class AgenteTomo:
         modo: Optional[str] = None,
     ) -> ResultadoAgente:
         schemas = self.catalogo.listar_schemas()
+        tentativas_vazio = 0
 
         while trajetoria.total_passos < self.max_iteracoes:
             contexto: Dict[str, Any] = {
@@ -277,17 +303,37 @@ class AgenteTomo:
                 "observacoes": observacoes,
                 "passo_atual": trajetoria.total_passos + 1,
                 "max_iteracoes": self.max_iteracoes,
+                "exigir_json_valido": tentativas_vazio > 0,
             }
             decisao = _interpretar_decisao(self.provedor_decisao(contexto))
 
             if decisao["tipo"] == "resposta":
+                conteudo = decisao["conteudo"]
+                if not conteudo and tentativas_vazio < self.max_tentativas_vazio:
+                    tentativas_vazio += 1
+                    observacoes.append(
+                        {
+                            "ferramenta": "_sistema",
+                            "argumentos": {"motivo": "resposta_vazia"},
+                            "resultado": {
+                                "aviso": "A decisão anterior veio vazia. Responda com JSON válido ou chame uma ferramenta."
+                            },
+                        }
+                    )
+                    continue
+                if not conteudo:
+                    conteudo = (
+                        "Não foi possível obter uma resposta válida do modelo para este turno. "
+                        "Verifique se o Ollama e o modelo configurado estão disponíveis."
+                    )
                 return ResultadoAgente(
-                    resposta=decisao["conteudo"],
+                    resposta=conteudo,
                     trajetoria=trajetoria,
                     memoria=memoria,
                     acao_pendente=None,
                 )
 
+            tentativas_vazio = 0
             nome_ferramenta = decisao["ferramenta"]
             args_ferramenta = decisao["argumentos"]
             numero_passo = trajetoria.total_passos + 1

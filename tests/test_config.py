@@ -10,6 +10,8 @@ from unittest import mock
 from rpgassistant import config
 from tests.helpers import BaseTeste
 
+MODELO_PADRAO = "qwen2.5:3b"
+
 
 class ConfigTest(BaseTeste):
     """Testes unitários para `rpgassistant.config.Config` e suas regras de validação."""
@@ -21,7 +23,7 @@ class ConfigTest(BaseTeste):
 
     def test_valores_padrao(self) -> None:
         padrao = config.Config()
-        self.assertEqual((padrao.ollama_model, padrao.ollama_num_ctx), ("llama3", 8192))
+        self.assertEqual((padrao.ollama_model, padrao.ollama_num_ctx), (MODELO_PADRAO, 8192))
         self.assertEqual(
             (padrao.top_k_assistente, padrao.top_k_mestre, padrao.history_window),
             (8, 3, 10),
@@ -41,7 +43,7 @@ class ConfigTest(BaseTeste):
     def test_sem_variaveis_usa_o_padrao(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=True):
             cfg = config.Config.from_env()
-        self.assertEqual((cfg.ollama_model, cfg.ollama_num_ctx), ("llama3", 8192))
+        self.assertEqual((cfg.ollama_model, cfg.ollama_num_ctx), (MODELO_PADRAO, 8192))
 
     def test_numero_invalido_explica_o_problema(self) -> None:
         with mock.patch.dict(os.environ, {"OLLAMA_NUM_CTX": "muito"}):

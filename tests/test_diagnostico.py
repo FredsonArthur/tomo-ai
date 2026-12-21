@@ -8,6 +8,9 @@ from rpgassistant import diagnostico
 from rpgassistant.core.chats import GerenciadorDeChats
 from tests.helpers import BaseTeste
 
+MODELO_PADRAO = "qwen2.5:3b"
+TAG_PADRAO = f"{MODELO_PADRAO}:latest"
+
 
 def tudo_instalado(_pacote: str) -> str:
     return "1.0.0"
@@ -17,11 +20,11 @@ class ModeloInstaladoTest(unittest.TestCase):
     """Testes unitários para correspondência de nomes e tags de modelos em `modelo_instalado`."""
 
     def test_nomes(self) -> None:
-        self.assertTrue(diagnostico.modelo_instalado("llama3", ["llama3:latest"]))
-        self.assertTrue(diagnostico.modelo_instalado("llama3", ["llama3"]))
-        self.assertTrue(diagnostico.modelo_instalado("llama3", ["qwen2.5:7b", "llama3:8b"]))
-        self.assertFalse(diagnostico.modelo_instalado("llama3", ["llama3.1:8b"]))  # outro modelo, nome parecido
-        self.assertFalse(diagnostico.modelo_instalado("llama3", []))
+        self.assertTrue(diagnostico.modelo_instalado(MODELO_PADRAO, [TAG_PADRAO]))
+        self.assertTrue(diagnostico.modelo_instalado(MODELO_PADRAO, [MODELO_PADRAO]))
+        self.assertTrue(diagnostico.modelo_instalado(MODELO_PADRAO, [TAG_PADRAO, "qwen2.5:7b"]))
+        self.assertFalse(diagnostico.modelo_instalado(MODELO_PADRAO, ["qwen2.5:7b"]))  # tag diferente
+        self.assertFalse(diagnostico.modelo_instalado(MODELO_PADRAO, []))
 
 
 class ListarModelosTest(unittest.TestCase):
@@ -34,13 +37,13 @@ class ListarModelosTest(unittest.TestCase):
             return diagnostico._listar_modelos()
 
     def test_formato_novo_com_objetos(self) -> None:
-        modelos = [mock.Mock(model="llama3:latest"), mock.Mock(model="qwen2.5:7b")]
-        self.assertEqual(self.listar(mock.Mock(models=modelos)), ["llama3:latest", "qwen2.5:7b"])
+        modelos = [mock.Mock(model=TAG_PADRAO), mock.Mock(model="qwen2.5:7b")]
+        self.assertEqual(self.listar(mock.Mock(models=modelos)), [TAG_PADRAO, "qwen2.5:7b"])
 
     def test_formato_antigo_com_dicionarios(self) -> None:
         self.assertEqual(
-            self.listar({"models": [{"name": "llama3:latest"}, {"model": "mistral:7b"}]}),
-            ["llama3:latest", "mistral:7b"],
+            self.listar({"models": [{"name": TAG_PADRAO}, {"model": "mistral:7b"}]}),
+            [TAG_PADRAO, "mistral:7b"],
         )
 
     def test_falha_devolve_none(self) -> None:
@@ -57,7 +60,7 @@ class DiagnosticoTest(BaseTeste):
         self,
         versao: Callable[[str], Optional[str]] = tudo_instalado,
         ativo: bool = True,
-        modelos: Optional[Iterable[str]] = ("llama3:latest",),
+        modelos: Optional[Iterable[str]] = (TAG_PADRAO,),
     ) -> diagnostico.Diagnostico:
         return diagnostico.coletar(
             versao,
@@ -104,7 +107,7 @@ class DiagnosticoTest(BaseTeste):
     def test_modelo_nao_baixado(self) -> None:
         self.preparar_dados()
         d = self.coletar(modelos=("qwen2.5:7b",))
-        self.assertIn("ollama pull llama3", "\n".join(diagnostico.problemas(d)))
+        self.assertIn(f"ollama pull {MODELO_PADRAO}", "\n".join(diagnostico.problemas(d)))
         self.assertIn("NAO baixado", diagnostico.formatar(d))
 
     def test_versao_python_incompativel_aparece_no_diagnostico(self) -> None:

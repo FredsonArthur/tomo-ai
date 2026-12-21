@@ -8,6 +8,8 @@ Projeto desenvolvido para a disciplina **Tópicos Especiais em Inteligência Art
 
 ---
 
+**Video de funcionamento do projeto**: https://drive.google.com/file/d/152ZoxLYL3EzmMl6eUTr0CmqMNkD1fEqs/view?usp=sharing
+
 ## ✨ Funcionalidades
 
 O Tomo AI permite criar e gerenciar múltiplas conversas, armazenadas localmente em um banco de dados SQLite.

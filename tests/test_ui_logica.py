@@ -17,6 +17,8 @@ from rpgassistant.storage.repository import RepositorioChats
 from tests import qt_falso
 from tests.helpers import BaseTeste, OllamaFalso, RelogioFalso, modelo, pedacos, resposta
 
+MODELO_PADRAO = "qwen2.5:3b"
+
 
 def setUpModule() -> None:
     qt_falso.instalar()
@@ -93,7 +95,7 @@ class AbrirTest(JanelaBase):
         self.assertFalse(j.painel.isVisible())
         self.assertEqual(j.btn_enviar.text(), "Enviar")
         self.assertFalse(j.ocupado)
-        self.assertIn("llama3", j.statusBar().mensagem)
+        self.assertIn(MODELO_PADRAO, j.statusBar().mensagem)
 
     def test_atalhos(self) -> None:
         sequencias = [a.sequencia for a in qt_falso.QShortcut.registrados]
@@ -193,7 +195,7 @@ class AssistenteTest(JanelaBase):
         self.falso.falha = ConnectionError("fora do ar")
         self.enviar("Como funciona a condição Agarrado?")
         self.assertEqual(self.estilos(), ["aviso", "erro"])
-        self.assertIn("ollama pull llama3", texto(self.bolhas()[-1]))
+        self.assertIn(f"ollama pull {MODELO_PADRAO}", texto(self.bolhas()[-1]))
         self.assertEqual(self.janela.entrada.toPlainText(), "Como funciona a condição Agarrado?")
         self.assertEqual(len(self.ger.mensagens(chat_atual.id)), antes)
         self.assertFalse(self.janela.ocupado)
@@ -451,7 +453,7 @@ class VariosChatsTest(JanelaBase):
         self.enviar("Como funciona a condição Agarrado?")
         self.janela._excluir()
         self.assertEqual(self.janela.lista.count(), 1)
-        item0 = self.janela.lista.item(0)
+        item0 = j.lista.item(0) if (j := self.janela) else None
         assert item0 is not None
         self.assertEqual(item0.text(), "[·]  Novo chat")
         self.assertEqual(len(self.bolhas()), 1)

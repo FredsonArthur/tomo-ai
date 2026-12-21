@@ -70,6 +70,11 @@ _MSG_MODO_ATIVADO = {
     MODO_JOGADOR: "Modo **Jogador** ativado. Defina o personagem que vou interpretar e o perfil de jogador.",
 }
 
+_MSG_FALHA_AGENTE = (
+    "Não foi possível concluir o turno com o agente. "
+    "Verifique se o Ollama está em execução e se o modelo configurado está disponível."
+)
+
 
 def ler_comando(texto: str) -> str:
     """
@@ -237,20 +242,27 @@ class ControladorDeChat:
         mensagens = self.chats.mensagens(chat_id)
         estado = self.chats.estado(chat_id)
 
-        resposta_ui = self.coordenador.confirmar_acao(
-            pendente=pendencia["pendente"],
-            confirmado=confirmado,
-            mensagem_usuario=pendencia["mensagem_usuario"],
-            historico=mensagens,
-            estado_sessao=estado,
-            trajetoria_anterior=pendencia.get("trajetoria"),
-            chat_id=chat_id,
-            modo=chat.modo,
-        )
+        try:
+            resposta_ui = self.coordenador.confirmar_acao(
+                pendente=pendencia["pendente"],
+                confirmado=confirmado,
+                mensagem_usuario=pendencia["mensagem_usuario"],
+                historico=mensagens,
+                estado_sessao=estado,
+                trajetoria_anterior=pendencia.get("trajetoria"),
+                chat_id=chat_id,
+                modo=chat.modo,
+            )
+        except Exception:
+            self._pendencias_por_chat[chat_id] = pendencia
+            raise
+
         return self._persistir_resposta_agente(chat, pendencia["mensagem_usuario"], resposta_ui)
 
     def _deve_usar_agente(self, chat: Chat, texto: str) -> bool:
         """Usa o laço agêntico no modo Assistente ou quando há pedido explícito de ferramenta/rascunho/dados."""
+        if self.coordenador is None:
+            return False
         if chat.modo == MODO_ASSISTENTE:
             return True
         norm = normalizar(texto)
@@ -259,7 +271,7 @@ class ControladorDeChat:
 
     def _turno_agente(self, chat: Chat, texto: str) -> Turno:
         """Executa o turno pelo CoordenadorAgente, pausando se houver confirmação humana pendente."""
-        self.chats.titulo_automatico(chat.id, texto)
+        assert self.coordenador is not None
         mensagens = self.chats.mensagens(chat.id)
         estado = self.chats.estado(chat.id)
         usuario = self.chats.registrar(chat.id, PAPEL_USUARIO, texto)
@@ -272,10 +284,20 @@ class ControladorDeChat:
                 chat_id=chat.id,
                 modo=chat.modo,
             )
-        except Exception:
+        except BaseVaziaError as e:
+            self.chats.descartar(usuario)
+            return self._local(chat.id, (PAPEL_USUARIO, texto, TIPO_AVISO), (PAPEL_ASSISTENTE, str(e), TIPO_AVISO))
+        except (RPGAssistantError, ImportError):
             self.chats.descartar(usuario)
             raise
+        except Exception as e:
+            self.chats.descartar(usuario)
+            logger.warning("Falha ao executar turno com o agente: %s", e, exc_info=True)
+            if isinstance(e, OllamaError):
+                raise
+            raise OllamaError(f"{_MSG_FALHA_AGENTE} ({type(e).__name__}: {e})") from e
 
+        self.chats.titulo_automatico(chat.id, texto)
         return self._persistir_resposta_agente(chat, texto, resposta_ui, usuario_salvo=usuario)
 
     def _persistir_resposta_agente(
@@ -298,20 +320,24 @@ class ControladorDeChat:
                 "mensagem_usuario": mensagem_usuario,
                 "trajetoria": resposta_ui.trajetoria,
             }
+            conteudo_aviso = (resposta_ui.texto_principal or "").strip() or (
+                f"Confirma a ação '{resposta_ui.acao_pendente.ferramenta}'?"
+            )
             aviso = self.chats.registrar(
                 chat.id,
                 PAPEL_SISTEMA,
-                resposta_ui.texto_principal,
+                conteudo_aviso,
                 TIPO_AVISO,
                 extras=extras,
             )
             salvas.append(aviso)
             return Turno(salvas=salvas, resposta_agente=resposta_ui)
 
+        conteudo_resposta = (resposta_ui.texto_principal or "").strip() or _MSG_FALHA_AGENTE
         msg_assistente = self.chats.registrar(
             chat.id,
             PAPEL_ASSISTENTE,
-            resposta_ui.texto_principal,
+            conteudo_resposta,
             extras=extras,
         )
         salvas.append(msg_assistente)
@@ -340,7 +366,7 @@ class ControladorDeChat:
         self.chats.definir_modo(chat.id, escolha.modo)
         if escolha.pergunta:
             chat_atualizado = self.chats.repositorio.obter_chat(chat.id)
-            if self.coordenador is not None:
+            if self.coordenador is not None and self._deve_usar_agente(chat_atualizado, texto):
                 return self._turno_agente(chat_atualizado, texto)
             return self._assistente(chat_atualizado, texto)
         return self._local(chat.id, (PAPEL_USUARIO, texto, TIPO_AVISO),
